@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "kind": "waf-bench-report-manifest",
+  "run_id": "2026-12-20-four-target",
+  "date": "2026-12-20",
+  "status": "complete",
+  "complete": true,
+  "files": {
+    "summary": {
+      "path": "summary.json",
+      "sha256": "346654003f8fb7350eca767d149f5688e8fc1a3d5f2c508da3ae2ec5aee86a0a",
+      "size_bytes": 36176
+    },
+    "report_md": {
+      "path": "report.md",
+      "sha256": "1a77d77dbd1598a7abd848fbded6ece31df90bf8058c910a1340e074f8631942",
+      "size_bytes": 8628
+    },
+    "site_entry": {
+      "path": "site-entry.json",
+      "sha256": "757eb4a248d50765cb797d6e6cd5be26e0dc0d2a4ef5c9d09f5fa1bc446441bf",
+      "size_bytes": 1557
+    }
+  },
+  "generator": {
+    "tool": "waf-bench",
+    "script": "tools/generate_report.py",
+    "generated_at": "2026-12-20T05:03:50Z",
+    "command": null
+  },
+  "hashes": {
+    "ruleset": "014721df195487dcfcbebcc3c570992ff82d7f5181f22483a9942b6495f00ec7",
+    "datasets": [
+      {
+        "name": "BlazeHTTP",
+        "sha256": "583643f1d750e8d25efe188a192899be26fa3373d714f8b6702d287f99efc291"
+      }
+    ],
+    "raw_results": [
+      {
+        "path": "raw-results/0waf.json",
+        "sha256": "a1e4996974f8b9782b9679e4ca2fb5b0613b8ee124a2c4db511d122b4b347a1c"
+      },
+      {
+        "path": "raw-results/safeline.json",
+        "sha256": "f00d7d11384149a4f9d000e7e9f6c06ed4015da83242a6c80fdbcb2b9fc3e8d3"
+      },
+      {
+        "path": "raw-results/baota-aawaf.json",
+        "sha256": "2c6d76c56e92862711f6fde90c24014287a4786df759a76bebdef5c0aeb758b4"
+      },
+      {
+        "path": "raw-results/nginx-modsecurity.json",
+        "sha256": "47632eb0c651c164175959c8a327d20ec83c13337536e1b108e0d844c198b232"
+      }
+    ]
+  }
+}

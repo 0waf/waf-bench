@@ -1,0 +1,47 @@
+[
+  {
+    "id": "2026-12-20-four-target",
+    "date": "2026-12-20",
+    "reportPath": "reports/2026-12-20-four-target/summary.json",
+    "versions": [
+      {
+        "target": "0waf",
+        "name": "0waf",
+        "version": "v0.1.0",
+        "digest": "sha256:66fa5be7117cd6c0cfed1da0d3da1a37e5e2f5073c42d894d4b97b2d4a7c3fb0"
+      },
+      {
+        "target": "safeline",
+        "name": "SafeLine CE",
+        "version": "v9.4.7",
+        "digest": "sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0"
+      },
+      {
+        "target": "aawaf",
+        "name": "宝塔 aaWAF",
+        "version": "7.8",
+        "digest": "sha256:1566df1585b375281129689177e0c54d6dea004c0cd34c90a2b487a6f976767c"
+      },
+      {
+        "target": "modsecurity",
+        "name": "ModSecurity + OWASP CRS",
+        "version": "4.31.0",
+        "digest": "sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd"
+      }
+    ],
+    "ruleset": {
+      "source": "0waf official clean-room baseline catalog (101 rules, Apache-2.0)",
+      "version": "sha256:d1a64ceb7c4b8f306d72d5770aa7e5a167d4403f542fd1dd9048f62e6040e85b",
+      "sha256": "014721df195487dcfcbebcc3c570992ff82d7f5181f22483a9942b6495f00ec7"
+    },
+    "environment": {
+      "host": "debian",
+      "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+      "memory": "21.5 GiB",
+      "kernel": "6.18.33.1-microsoft-standard-WSL2",
+      "docker": "29.5.3",
+      "cpuset": "0-23"
+    },
+    "sha256": "346654003f8fb7350eca767d149f5688e8fc1a3d5f2c508da3ae2ec5aee86a0a"
+  }
+]
