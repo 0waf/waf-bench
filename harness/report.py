@@ -629,6 +629,13 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         "- Raw corpus data, third-party images/packages, vulnerability rules, "
         "and secrets are not stored in this report."
     )
+    lines.append(
+        "- 宝塔 aaWAF runs with the single-IP corpus-replay profile: persistent "
+        "source-IP bans from attack-count/CC/hard-block state and aaWAF's "
+        "silent-drop status 444 are neutralized (mapped to its configured 403 "
+        "block response) so each sample is evaluated independently; detection "
+        "rules are unchanged."
+    )
     lines.append("")
     return "\n".join(lines)
 

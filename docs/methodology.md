@@ -47,6 +47,11 @@ Upstream release versions are not hardcoded in manifests or adapters.
 - The target is configured to forward allowed traffic to the disposable
   upstream; direct baseline/allow/block smoke checks validate that traffic
   reaches the WAF before corpus/performance measurement.
+- All samples are replayed from the same loopback client. Stateful single-IP
+  rate limits and persistent IP bans that assume distinct client addresses are
+  disabled for aaWAF, and aaWAF's silent-drop `444` block transport is mapped
+  to its configured HTTP 403 block response so block decisions are observable
+  and comparable across targets. Detection rules themselves are unchanged.
 - Results are machine-specific descriptive baselines, not an SLO or general
   product ranking.
 

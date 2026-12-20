@@ -128,6 +128,13 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
   `upstream_url`, the adapter moves the package's default 80/443 vhost
   templates aside and writes a benchmark vhost on the allocated port
   forwarding to the disposable upstream before starting OpenResty.
+- Benchmark runtime profile: the suite replays the corpus from one loopback
+  client, so `prepare` patches the extracted runtime copy to disable basic CC
+  and repeated-attack IP bans (`cc.open=false`, high
+  `number_attacks.retry`), neutralize persistent `drop_ip` bans, and map
+  aaWAF's silent-drop `ngx.exit(444)` transport to its configured 403 block
+  response (`black_status` 403). Detection rules remain enabled; the profile
+  is recorded in `artifacts.benchmark_profile` and in generated report notes.
 
 ## ModSecurity + OWASP CRS
 

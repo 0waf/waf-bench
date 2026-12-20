@@ -28,6 +28,7 @@ from harness.adapters import (
 )
 from harness.adapters.aawaf import (
     AaWafAdapter,
+    configure_benchmark_runtime,
     extract_program_archive,
     inspect_image_archive,
 )
@@ -134,12 +135,38 @@ def make_gzip_tar(path: Path, members: dict[str, bytes]) -> None:
 
 def make_aawaf_packages(tmp: Path) -> tuple[Path, Path]:
     program = tmp / "cloudwaf-latest.tar.gz"
+    config = {
+        "black_status": 403,
+        "number_attacks": {
+            "retry_cycle": 120,
+            "retry": 10,
+            "retry_time": 600,
+        },
+        "cc": {
+            "status": 444,
+            "cc_type_status": 2,
+            "limit": 120,
+            "endtime": 300,
+            "open": True,
+            "cycle": 60,
+        },
+        "file_upload": {"status": 444, "mode": 3},
+    }
+    waf_conf = (
+        "lua_shared_dict drop_ip 30m;\n"
+        "init_by_lua_file /etc/nginx/waf/init.lua;\n"
+        "init_worker_by_lua_file /etc/nginx/waf/worker.lua;\n"
+        "access_by_lua_file /etc/nginx/waf/access.lua;\n"
+    )
     make_gzip_tar(
         program,
         {
             "console/.ver": b"7.9-test\n",
             "nginx/conf.d/waf/version": b"5.4-test\n",
-            "nginx/conf.d/waf/config/config.json": b"{}\n",
+            "nginx/conf.d/waf.conf": waf_conf.encode("utf-8"),
+            "nginx/conf.d/waf/config/config.json": json.dumps(
+                config, indent="\t"
+            ).encode("utf-8"),
             "mysql/conf/conf.d/my.cnf": b"[mysqld]\n",
         },
     )
@@ -812,11 +839,75 @@ class AaWafAdapterTests(unittest.TestCase):
                 "7.9-test",
             )
             self.assertTrue((program_dir / "mysql" / "conf" / "conf.d" / "my.cnf").is_file())
+            benchmark = artifacts["benchmark_profile"]
+            self.assertEqual(
+                benchmark["name"], "single-ip-blazehttp-profile"
+            )
+            self.assertFalse(benchmark["persistent_ip_ban"])
+            config = json.loads(
+                (
+                    program_dir
+                    / "nginx"
+                    / "conf.d"
+                    / "waf"
+                    / "config"
+                    / "config.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertEqual(config["black_status"], 403)
+            self.assertFalse(config["cc"]["open"])
+            self.assertEqual(config["cc"]["status"], 403)
+            self.assertEqual(config["number_attacks"]["retry"], 100000000)
+            self.assertEqual(config["file_upload"]["status"], 403)
+            waf_conf = (program_dir / "nginx" / "conf.d" / "waf.conf").read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("init_worker_by_lua_file", waf_conf)
+            self.assertIn("init_worker_by_lua_block", waf_conf)
+            self.assertIn("_G.IpInfo.drop", waf_conf)
+            self.assertIn('loadfile("/etc/nginx/waf/worker.lua")', waf_conf)
             nested = artifacts["nested_images"]
             self.assertEqual(len(nested), 2)
             for item in nested:
                 self.assertTrue(Path(item["path"]).is_file())
                 self.assertRegex(item["sha256"], r"^[a-f0-9]{64}$")
+
+    def test_configure_benchmark_runtime_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            program_dir = Path(tmp)
+            config_dir = (
+                program_dir / "nginx" / "conf.d" / "waf" / "config"
+            )
+            config_dir.mkdir(parents=True)
+            (config_dir / "config.json").write_text(
+                json.dumps(
+                    {
+                        "black_status": 444,
+                        "cc": {"open": True, "status": 444},
+                        "number_attacks": {"retry": 10},
+                        "file_upload": {"status": 444},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            waf_conf = program_dir / "nginx" / "conf.d" / "waf.conf"
+            waf_conf.write_text(
+                "init_by_lua_file /etc/nginx/waf/init.lua;\n"
+                "init_worker_by_lua_file /etc/nginx/waf/worker.lua;\n"
+                "access_by_lua_file /etc/nginx/waf/access.lua;\n",
+                encoding="utf-8",
+            )
+            first = configure_benchmark_runtime(program_dir)
+            second = configure_benchmark_runtime(program_dir)
+            self.assertEqual(first, second)
+            config = json.loads(
+                (config_dir / "config.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(config["black_status"], 403)
+            self.assertEqual(config["file_upload"]["status"], 403)
+            text = waf_conf.read_text(encoding="utf-8")
+            self.assertEqual(text.count("init_worker_by_lua_block"), 1)
+            self.assertNotIn("init_worker_by_lua_file", text)
 
     def test_extraction_and_config_digest_safety(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

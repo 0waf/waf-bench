@@ -32,6 +32,34 @@ from .base import (
 _HEX_SUFFIX_RE = re.compile(r"([a-f0-9]{64})(?:\.json)?$", re.IGNORECASE)
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _BENCH_VHOST_NAME = "99-waf-bench.conf"
+_BENCH_WAF_CONF_WORKER_LINE = "init_worker_by_lua_file /etc/nginx/waf/worker.lua;"
+_BENCH_WAF_CONF_INIT_WORKER = """\
+init_worker_by_lua_block {
+    -- waf-bench benchmark profile (generated for single-IP corpus replay):
+    -- disable persistent source-IP bans and expose silent 444 blocks as the
+    -- configured HTTP block response so every sample is evaluated independently.
+    if _G.IpInfo then
+        _G.IpInfo.drop = function() return true end
+    end
+    local orig_exit = ngx.exit
+    ngx.exit = function(status)
+        if status == 444 and _G.Public and _G.WF_RULES then
+            local block_status = 403
+            if _G.Config and tonumber(_G.Config.black_status) then
+                block_status = tonumber(_G.Config.black_status)
+                if block_status == 444 then
+                    block_status = 403
+                end
+            end
+            return _G.Public.return_html(block_status, _G.WF_RULES.balck_page)
+        end
+        return orig_exit(status)
+    end
+    local chunk = assert(loadfile("/etc/nginx/waf/worker.lua"))
+    chunk()
+}"""
+_BENCH_ATTACK_RETRY = 100000000
+_BENCH_BLOCK_STATUS = 403
 _MAX_TEXT_MEMBER = 64 * 1024
 _MAX_MANIFEST_MEMBER = 2 * 1024 * 1024
 _MAX_CONFIG_MEMBER = 8 * 1024 * 1024
@@ -442,6 +470,88 @@ def configure_benchmark_vhost(
     return destination_vhost
 
 
+def configure_benchmark_runtime(program_dir: Path) -> dict[str, Any]:
+    """Apply the single-IP corpus-replay profile to an extracted aaWAF tree.
+
+    The BlazeHTTP corpus is replayed from one loopback client, so aaWAF's
+    stateful single-IP protections would otherwise turn all samples after a
+    hard-block detection into silent connection closes. Disable persistent
+    source-IP bans and map aaWAF's silent-drop status 444 to its configured
+    HTTP block status; detection rules themselves remain unchanged.
+    """
+
+    program_dir = Path(program_dir)
+    config_path = (
+        program_dir / "nginx" / "conf.d" / "waf" / "config" / "config.json"
+    )
+    waf_conf_path = program_dir / "nginx" / "conf.d" / "waf.conf"
+    if not config_path.is_file():
+        raise PerfFailure(f"aaWAF config file is missing: {config_path}")
+    if not waf_conf_path.is_file():
+        raise PerfFailure(f"aaWAF waf.conf is missing: {waf_conf_path}")
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PerfFailure(f"aaWAF config.json is invalid: {exc}") from exc
+    if not isinstance(config, dict):
+        raise PerfFailure("aaWAF config.json must be an object")
+
+    config["black_status"] = _BENCH_BLOCK_STATUS
+
+    cc = config.get("cc")
+    if not isinstance(cc, dict):
+        cc = {}
+        config["cc"] = cc
+    cc["open"] = False
+    cc["status"] = _BENCH_BLOCK_STATUS
+
+    attacks = config.get("number_attacks")
+    if not isinstance(attacks, dict):
+        attacks = {}
+        config["number_attacks"] = attacks
+    attacks["retry"] = _BENCH_ATTACK_RETRY
+
+    upload = config.get("file_upload")
+    if not isinstance(upload, dict):
+        upload = {}
+        config["file_upload"] = upload
+    upload["status"] = _BENCH_BLOCK_STATUS
+
+    try:
+        config_path.write_text(
+            json.dumps(config, indent="\t", ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        waf_conf = waf_conf_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PerfFailure(f"failed to update aaWAF runtime config: {exc}") from exc
+
+    if _BENCH_WAF_CONF_WORKER_LINE in waf_conf:
+        waf_conf = waf_conf.replace(
+            _BENCH_WAF_CONF_WORKER_LINE,
+            _BENCH_WAF_CONF_INIT_WORKER,
+            1,
+        )
+    elif "waf-bench benchmark profile" not in waf_conf:
+        raise PerfFailure(
+            "aaWAF waf.conf has no init_worker_by_lua_file worker directive"
+        )
+    try:
+        waf_conf_path.write_text(waf_conf, encoding="utf-8")
+    except OSError as exc:
+        raise PerfFailure(f"failed to update aaWAF waf.conf: {exc}") from exc
+
+    return {
+        "name": "single-ip-blazehttp-profile",
+        "block_http_status": _BENCH_BLOCK_STATUS,
+        "cc_open": False,
+        "number_attacks_retry": _BENCH_ATTACK_RETRY,
+        "file_upload_status": _BENCH_BLOCK_STATUS,
+        "persistent_ip_ban": False,
+        "silent_block_status_mapped": True,
+    }
+
+
 class AaWafAdapter(BaseAdapter):
     target_id = "baota-aawaf"
     site_target = "aawaf"
@@ -680,6 +790,7 @@ class AaWafAdapter(BaseAdapter):
         (program_dir / "mysql" / "log").mkdir(parents=True, exist_ok=True)
         (program_dir / "mysql" / "data").mkdir(parents=True, exist_ok=True)
         (program_dir / "mysql" / "conf").mkdir(parents=True, exist_ok=True)
+        benchmark_profile = configure_benchmark_runtime(program_dir)
         state["artifacts"] = {
             "program_dir": str(program_dir),
             "images_dir": str(images_dir),
@@ -687,6 +798,7 @@ class AaWafAdapter(BaseAdapter):
             "cloudwaf_tar": str(program_path),
             "nested_images": extracted_images,
             "program_extract": program_extract,
+            "benchmark_profile": benchmark_profile,
         }
         return state
 

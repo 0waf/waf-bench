@@ -28,6 +28,11 @@
 - aaWAF's official packages are large (hundreds of megabytes) and are cached
   only under ignored/external paths. Package layout changes could require
   updating archive inspection.
+- aaWAF is evaluated with its runtime benchmark profile (CC and single-IP
+  attack-count/drop bans disabled; silent `444` blocks mapped to its
+  configured 403 block response) because the corpus is replayed from one
+  loopback IP. Results describe per-request detection with that profile, not
+  aaWAF's default stateful IP-ban behavior.
 - ModSecurity's official `nginx` tag is rolling; reproducibility relies on
   recording the resolved image digest, ModSecurity version, CRS version, and
   rule count. The adapter does not compute a separate CRS rules tree hash.

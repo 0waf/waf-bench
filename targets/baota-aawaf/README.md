@@ -83,3 +83,24 @@ benchmark vhost on the allocated port forwarding to the disposable upstream.
 MySQL is published only on a loopback port. The official packages are still
 never copied into this repository; unit tests use tiny temporary archives and
 mocked Docker calls only.
+
+## Benchmark runtime profile
+
+The BlazeHTTP corpus is replayed from a single loopback client, while aaWAF's
+default stateful defenses assume many distinct clients. During `prepare`, the
+adapter rewrites the extracted runtime copy (never the cached package) with a
+benchmark profile:
+
+- disable basic CC (`cc.open=false`) and raise `number_attacks.retry` so a
+  single-source benchmark is not rate-limited after repeated probes;
+- disable aaWAF's persistent `drop_ip` ban check (`IpInfo.drop`) so one
+  hard-block detection cannot turn every later sample into a connection close;
+- map aaWAF's silent-drop `ngx.exit(444)` block transport to its configured
+  `black_status` (403) block response, and set `file_upload.status`/`cc.status`
+  to 403, so block decisions are observable as HTTP 403 just like the other
+  targets;
+- keep all detection rules and modules enabled; only stateful single-IP bans
+  and the no-response transport are adapted.
+
+The applied profile is recorded in the prepared state under
+`artifacts.benchmark_profile` and noted in generated reports.

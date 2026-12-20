@@ -79,7 +79,8 @@
     "Parse each nested image tar manifest.json, verify the config blob digest, and record image IDs and repo tags.",
     "Safely extract the cloudwaf program tree and nested image tars into an external runtime workspace (reject path traversal and symlinks escaping the target).",
     "Create MySQL and OpenResty runtime directories outside the repository for the live start step.",
-    "For the four-target suite, start moves the default 80/443 vhost templates aside and writes a benchmark vhost on the allocated port forwarding to the disposable upstream before starting OpenResty."
+    "For the four-target suite, start moves the default 80/443 vhost templates aside and writes a benchmark vhost on the allocated port forwarding to the disposable upstream before starting OpenResty.",
+    "Apply the single-IP corpus-replay benchmark profile to the extracted runtime copy: disable CC and attack-count IP bans, neutralize persistent drop_ip bans, and map silent-drop status 444 to the configured 403 block response while keeping detection rules enabled."
   ],
   "cleanup": [
     "Stop and remove the adapters' OpenResty and MySQL containers.",
@@ -100,7 +101,8 @@
   ],
   "known_limits": [
     "The two official package downloads total hundreds of megabytes; unit tests build tiny temporary archives and never access the network.",
-    "Live deployment uses the official package layout, container startup, and a generated benchmark vhost; keep the bootstrap compatible with upstream package changes.",
+    "Live deployment uses the official package layout, container startup, a generated benchmark vhost, and a runtime-only benchmark profile patched into waf.conf/config.json; keep the bootstrap compatible with upstream package changes.",
+    "aaWAF's default silent-drop status 444 and persistent IP bans are configured away for single-IP corpus replay so block decisions produce comparable HTTP 403 responses. Results therefore describe the benchmark profile, not aaWAF's default IP-ban/444 behavior.",
     "Host-network ports 80/443/8379 may conflict with other services.",
     "Real benchmark numbers must come from an actual full-corpus run."
   ],
