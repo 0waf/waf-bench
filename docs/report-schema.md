@@ -40,6 +40,7 @@ site-entry.json  optional, only for a complete report; one-element array for 0wa
 | `ruleset` | 0waf external rules: `source`, exact `version`, 64-hex `sha256`, optional `count` |
 | `datasets` | at least BlazeHTTP with source, exact version, samples, 64-hex `sha256`, `scopes.full`, `scopes.effective` |
 | `metrics` | per-target detection, false positive rate, accuracy, RPS, latency, RSS |
+| `native_nginx` | optional no-WAF native Nginx baseline (version, digest, source, workers, six measured metrics, synthetic scenarios, raw hashes) |
 | `provenance` | tool, command, and input records with SHA-256 |
 | `hashes` | ruleset, dataset, and raw-result hashes |
 
@@ -89,6 +90,16 @@ Each metric is an object with `status` and `value`:
 Absent/unrun data must be `null` or omitted with a status marker. It is never
 encoded as `0` and never passes the completeness gate. `report.md` renders such
 values as `NOT RUN (value=null)` or `MISSING`.
+
+### Native Nginx baseline
+
+`native_nginx` is optional and does not change the four-target completeness
+rule. When present, it records `product`, exact `version`, immutable `digest`,
+`source`, `version_evidence`, configured/observed `worker_processes`, the six
+measured BlazeHTTP metrics, synthetic GET/POST sections, and raw-result
+SHA-256 hashes. Native Nginx runs without a WAF, so attack checks return HTTP
+200 and the measured BlazeHTTP detection rate is 0%; it is a performance
+reference, not a WAF capability claim.
 
 ## Four-target completeness rule
 
@@ -143,6 +154,7 @@ The generated `site-entry.json` is a one-element JSON array compatible with
 | target mapping (`0waf`, `safeline`, `aawaf`, `modsecurity`) | `versions[].target` |
 | `ruleset.source` / `.version` / `.sha256` | `ruleset.source` / `.version` / `.sha256` |
 | `environment.host/cpu/memory/kernel/docker/cpuset` | `environment.*` |
+| `native_nginx` | `nativeNginx` (optional metrics, synthetic scenarios, workers, raw hashes) |
 | SHA-256 of the bytes of `summary.json` | `sha256` |
 
 The site validator requires exactly four `versions` entries in order, exact

@@ -42,6 +42,13 @@ REQUIRED_METRICS = (
     "latency_ms",
     "rss_kib",
 )
+NATIVE_SYNTHETIC_SCENARIOS = (
+    "benign_get",
+    "attack_get",
+    "body_4k_allow",
+    "body_64k_allow",
+    "body_1m_allow",
+)
 METRIC_STATUSES = frozenset({"measured", "not_run", "error", "not_applicable"})
 RATE_METRICS = frozenset({"detection", "false_positive_rate", "accuracy"})
 DATASET_SCOPE_KEYS = ("samples", "black", "white")
@@ -883,6 +890,234 @@ def _validate_metrics(
                             )
 
 
+def _validate_native_metrics(
+    metrics: Any,
+    label: str,
+    errors: list[str],
+) -> None:
+    if not isinstance(metrics, dict):
+        errors.append(f"{label} must be an object with all six metrics")
+        return
+    for metric_name in REQUIRED_METRICS:
+        metric_label = f"{label}.{metric_name}"
+        metric = metrics.get(metric_name)
+        if not isinstance(metric, dict):
+            errors.append(f"{metric_label} must be an object with status and value")
+            continue
+        if metric.get("status") != "measured":
+            errors.append(f"{metric_label}.status must be 'measured'")
+            continue
+        value = metric.get("value")
+        if metric_name in RATE_METRICS:
+            if not _is_number(value) or not (0.0 <= float(value) <= 1.0):
+                errors.append(
+                    f"{metric_label}.value must be a finite fraction in [0, 1]"
+                )
+        elif metric_name in {"rps", "rss_kib"}:
+            if not _is_number(value) or float(value) <= 0:
+                errors.append(
+                    f"{metric_label}.value must be a positive finite number"
+                )
+        elif metric_name == "latency_ms":
+            if not isinstance(value, dict):
+                errors.append(
+                    f"{metric_label}.value must contain mean, p50, p95, and p99"
+                )
+            else:
+                for key in ("mean", "p50", "p95", "p99"):
+                    item = value.get(key)
+                    if not _is_number(item) or float(item) <= 0:
+                        errors.append(
+                            f"{metric_label}.value.{key} must be a positive finite number"
+                        )
+
+
+def _validate_synthetic_result(
+    result: Any,
+    label: str,
+    errors: list[str],
+) -> None:
+    if not isinstance(result, dict):
+        errors.append(f"{label} must be an object")
+        return
+    rps = result.get("requests_per_sec")
+    if not _is_number(rps) or float(rps) <= 0:
+        errors.append(f"{label}.requests_per_sec must be a positive number")
+    elapsed = result.get("elapsed_seconds")
+    if not _is_number(elapsed) or float(elapsed) <= 0:
+        errors.append(f"{label}.elapsed_seconds must be a positive number")
+    counts: dict[str, int] = {}
+    for key in ("total_requests", "completed_requests", "error_count"):
+        value = result.get(key)
+        if not _is_nonnegative_int(value):
+            errors.append(f"{label}.{key} must be a non-negative integer")
+        else:
+            counts[key] = value
+    if len(counts) == 3 and counts["total_requests"] != (
+        counts["completed_requests"] + counts["error_count"]
+    ):
+        errors.append(
+            f"{label}.total_requests must equal completed_requests plus error_count"
+        )
+    latency = result.get("latency_ms")
+    if not isinstance(latency, dict):
+        errors.append(
+            f"{label}.latency_ms must contain mean, p50, p95, and p99"
+        )
+    else:
+        for key in ("mean", "p50", "p95", "p99"):
+            value = latency.get(key)
+            if not _is_number(value) or float(value) <= 0:
+                errors.append(
+                    f"{label}.latency_ms.{key} must be a positive number"
+                )
+    status_counts = result.get("status_counts")
+    if not isinstance(status_counts, dict):
+        errors.append(f"{label}.status_counts must be an object")
+    else:
+        for code, count in status_counts.items():
+            if not re.fullmatch(r"[1-5][0-9]{2}", str(code)):
+                errors.append(
+                    f"{label}.status_counts.{code} must be an HTTP status code"
+                )
+            if not _is_nonnegative_int(count):
+                errors.append(
+                    f"{label}.status_counts.{code} must be a non-negative integer"
+                )
+
+
+def _validate_native_synthetic(
+    synthetic: Any,
+    label: str,
+    errors: list[str],
+) -> None:
+    if not isinstance(synthetic, dict):
+        errors.append(f"{label} must be an object")
+        return
+    for key in ("runId", "command", "warmup", "duration"):
+        if not is_nonempty_str(synthetic.get(key)):
+            errors.append(f"{label}.{key} must be a non-empty string")
+    if not is_valid_date(synthetic.get("date")):
+        errors.append(f"{label}.date must be a valid YYYY-MM-DD date")
+    concurrency = synthetic.get("concurrency")
+    if (
+        not isinstance(concurrency, int)
+        or isinstance(concurrency, bool)
+        or concurrency <= 0
+    ):
+        errors.append(f"{label}.concurrency must be a positive integer")
+    workers = synthetic.get("worker_processes")
+    if (
+        not isinstance(workers, int)
+        or isinstance(workers, bool)
+        or workers <= 0
+    ):
+        errors.append(f"{label}.worker_processes must be a positive integer")
+    peak = synthetic.get("peak_rss_kib")
+    if not _is_number(peak) or float(peak) <= 0:
+        errors.append(f"{label}.peak_rss_kib must be a positive number")
+    scenarios = synthetic.get("scenarios")
+    if not isinstance(scenarios, dict):
+        errors.append(f"{label}.scenarios must be an object")
+    else:
+        for scenario in NATIVE_SYNTHETIC_SCENARIOS:
+            item = scenarios.get(scenario)
+            if item is None:
+                errors.append(f"{label}.scenarios.{scenario} is missing")
+                continue
+            _validate_synthetic_result(
+                item,
+                f"{label}.scenarios.{scenario}",
+                errors,
+            )
+    notes = synthetic.get("notes")
+    if notes is not None and (
+        not isinstance(notes, list)
+        or not all(is_nonempty_str(item) for item in notes)
+    ):
+        errors.append(f"{label}.notes must be an array of non-empty strings")
+
+
+def _validate_native_nginx(baseline: Any, errors: list[str]) -> None:
+    label = "native_nginx"
+    if baseline is None:
+        return
+    if not isinstance(baseline, dict):
+        errors.append(f"{label} must be an object")
+        return
+    if not is_nonempty_str(baseline.get("product")):
+        errors.append(f"{label}.product must be a non-empty string")
+    if not is_exact_version(baseline.get("version")):
+        errors.append(f"{label}.version must be an exact non-empty version")
+    if not is_digest(baseline.get("digest")):
+        errors.append(f"{label}.digest must be a SHA-256 digest")
+    source_errors: list[str] = []
+    source_incomplete: list[str] = []
+    _validate_source(
+        baseline.get("source"),
+        f"{label}.source",
+        source_errors,
+        source_incomplete,
+    )
+    errors.extend(source_errors)
+    errors.extend(
+        f"{label}.source incomplete: {item}" for item in source_incomplete
+    )
+    evidence = baseline.get("version_evidence")
+    if (
+        not isinstance(evidence, list)
+        or not evidence
+        or not all(is_nonempty_str(item) for item in evidence)
+    ):
+        errors.append(
+            f"{label}.version_evidence must be a non-empty array of non-empty strings"
+        )
+    configured = baseline.get("worker_processes")
+    observed = baseline.get("observed_worker_processes")
+    if (
+        not isinstance(configured, int)
+        or isinstance(configured, bool)
+        or configured <= 0
+    ):
+        errors.append(f"{label}.worker_processes must be a positive integer")
+    if (
+        not isinstance(observed, int)
+        or isinstance(observed, bool)
+        or observed <= 0
+    ):
+        errors.append(
+            f"{label}.observed_worker_processes must be a positive integer"
+        )
+    elif isinstance(configured, int) and observed != configured:
+        errors.append(
+            f"{label}.observed_worker_processes must match worker_processes"
+        )
+    _validate_native_metrics(baseline.get("metrics"), f"{label}.metrics", errors)
+    if baseline.get("synthetic") is None:
+        errors.append(f"{label}.synthetic is missing")
+    else:
+        _validate_native_synthetic(
+            baseline.get("synthetic"),
+            f"{label}.synthetic",
+            errors,
+        )
+    raw_results = baseline.get("raw_results")
+    if not isinstance(raw_results, dict):
+        errors.append(f"{label}.raw_results must be an object")
+    else:
+        for key in ("blazehttp", "synthetic"):
+            if not _check_sha256(raw_results.get(key)):
+                errors.append(
+                    f"{label}.raw_results.{key} must be a 64-character hex SHA-256"
+                )
+    notes = baseline.get("notes")
+    if notes is not None and (
+        not isinstance(notes, list)
+        or not all(is_nonempty_str(item) for item in notes)
+    ):
+        errors.append(f"{label}.notes must be an array of non-empty strings")
+
+
 def _validate_provenance_and_hashes(
     provenance: Any,
     hashes: Any,
@@ -1110,6 +1345,7 @@ def _analyze_summary(summary: Any) -> tuple[list[str], list[str], list[str], dic
         incomplete.append("datasets must include BlazeHTTP")
 
     _validate_metrics(summary.get("metrics"), errors, incomplete)
+    _validate_native_nginx(summary.get("native_nginx"), errors)
     _validate_provenance_and_hashes(
         summary.get("provenance"),
         summary.get("hashes"),
@@ -1412,6 +1648,56 @@ def validate_site_index(data: Any) -> list[str]:
             errors.append(
                 f"{label}.sha256: must be a 64-character hex SHA-256"
             )
+        native = report.get("nativeNginx")
+        if native is not None:
+            native_label = f"{label}.nativeNginx"
+            if not isinstance(native, dict):
+                errors.append(f"{native_label} must be an object")
+            else:
+                if not is_nonempty_str(native.get("product")):
+                    errors.append(
+                        f"{native_label}.product must be a non-empty string"
+                    )
+                if not is_exact_version(native.get("version")):
+                    errors.append(
+                        f"{native_label}.version must be an exact non-empty version"
+                    )
+                if not is_digest(native.get("digest")):
+                    errors.append(
+                        f"{native_label}.digest must be a SHA-256 digest"
+                    )
+                workers = native.get("workerProcesses")
+                if (
+                    not isinstance(workers, int)
+                    or isinstance(workers, bool)
+                    or workers <= 0
+                ):
+                    errors.append(
+                        f"{native_label}.workerProcesses must be a positive integer"
+                    )
+                _validate_native_metrics(
+                    native.get("metrics"),
+                    f"{native_label}.metrics",
+                    errors,
+                )
+                _validate_native_synthetic(
+                    native.get("synthetic"),
+                    f"{native_label}.synthetic",
+                    errors,
+                )
+                raw_results = native.get("rawResults")
+                if raw_results is not None:
+                    if not isinstance(raw_results, dict):
+                        errors.append(
+                            f"{native_label}.rawResults must be an object"
+                        )
+                    else:
+                        for key in ("blazehttp", "synthetic"):
+                            if not _check_sha256(raw_results.get(key)):
+                                errors.append(
+                                    f"{native_label}.rawResults.{key} must be "
+                                    "a 64-character hex SHA-256"
+                                )
         for path, text in walk_strings(report, label):
             for finding in find_forbidden_urls(text):
                 errors.append(
@@ -1473,6 +1759,17 @@ def build_site_entry(
         },
         "sha256": summary_sha256.lower(),
     }
+    native = summary.get("native_nginx")
+    if isinstance(native, dict):
+        entry["nativeNginx"] = {
+            "product": str(native["product"]).strip(),
+            "version": str(native["version"]).strip(),
+            "digest": str(native["digest"]).strip(),
+            "workerProcesses": int(native["worker_processes"]),
+            "metrics": native["metrics"],
+            "synthetic": native["synthetic"],
+            "rawResults": native["raw_results"],
+        }
     errors = validate_site_index([entry])
     if errors:
         raise ValueError(

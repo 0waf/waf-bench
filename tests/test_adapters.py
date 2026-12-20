@@ -31,6 +31,8 @@ from harness.adapters.aawaf import (
     configure_benchmark_runtime,
     extract_program_archive,
     inspect_image_archive,
+    set_client_body_buffer_size,
+    set_worker_processes,
 )
 from harness.adapters.base import (
     TargetRunLock,
@@ -40,11 +42,14 @@ from harness.adapters.base import (
 from harness.adapters.modsecurity import (
     ModSecurityAdapter,
     parse_probe_output,
+    patch_proxy_backend_template,
 )
 from harness.adapters.safeline import (
     SafeLineAdapter,
     expand_compose_variables,
     extract_compose_images,
+    set_client_body_buffer_size_config,
+    set_worker_processes_config,
 )
 from harness.adapters.zero_waf import ZeroWafAdapter
 from harness.errors import PerfFailure, PerfSkip, UsageError
@@ -464,6 +469,31 @@ class ZeroWafAdapterTests(unittest.TestCase):
 
 
 class SafeLineAdapterTests(unittest.TestCase):
+    def test_set_client_body_buffer_size_config_replaces_directive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nginx.conf"
+            path.write_text(
+                "http {\n    client_body_buffer_size 128k;\n}\n",
+                encoding="utf-8",
+            )
+            set_client_body_buffer_size_config(path)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("client_body_buffer_size 20m;", text)
+            self.assertNotIn("client_body_buffer_size 128k;", text)
+
+    def test_set_worker_processes_config_replaces_commented_directive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nginx.conf"
+            path.write_text(
+                "user nginx users;\n# worker_processes 4;\n"
+                "events { worker_connections 131072; }\n",
+                encoding="utf-8",
+            )
+            set_worker_processes_config(path, 8)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("worker_processes 8;", text)
+            self.assertNotIn("# worker_processes 4;", text)
+
     COMPOSE = """\
 services:
   postgres:
@@ -712,6 +742,37 @@ services:
 
 
 class AaWafAdapterTests(unittest.TestCase):
+    def test_set_client_body_buffer_size_normalizes_nginx_conf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            program_dir = Path(tmp)
+            conf_dir = program_dir / "nginx" / "conf"
+            conf_dir.mkdir(parents=True)
+            conf = conf_dir / "nginx.conf"
+            conf.write_text(
+                "http {\n    client_body_buffer_size 10240K;\n}\n",
+                encoding="utf-8",
+            )
+            set_client_body_buffer_size(program_dir)
+            text = conf.read_text(encoding="utf-8")
+            self.assertIn("client_body_buffer_size 20m;", text)
+            self.assertNotIn("client_body_buffer_size 10240K;", text)
+
+    def test_set_worker_processes_pins_nginx_conf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            program_dir = Path(tmp)
+            conf_dir = program_dir / "nginx" / "conf"
+            conf_dir.mkdir(parents=True)
+            conf = conf_dir / "nginx.conf"
+            conf.write_text(
+                "events { worker_connections 51200; }\n"
+                "worker_processes auto;\n",
+                encoding="utf-8",
+            )
+            set_worker_processes(program_dir, 8)
+            text = conf.read_text(encoding="utf-8")
+            self.assertIn("worker_processes 8;", text)
+            self.assertNotIn("worker_processes auto;", text)
+
     def test_resolve_local_packages_reads_ver_and_image_ids(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -1031,6 +1092,18 @@ class ModSecurityAdapterTests(unittest.TestCase):
         self.assertEqual(resolution["rules"]["count"], 345)
         self.assertEqual(resolution["missing_evidence"], [])
 
+    def test_patch_proxy_backend_template_clears_connection(self) -> None:
+        template = (
+            "proxy_http_version 1.1;\n"
+            "proxy_set_header Connection $connection_upgrade;\n"
+            "proxy_pass ${BACKEND};\n"
+        )
+        patched = patch_proxy_backend_template(template)
+        self.assertIn('proxy_set_header Connection "";', patched)
+        self.assertNotIn("$connection_upgrade", patched)
+        with self.assertRaises(PerfFailure):
+            patch_proxy_backend_template("proxy_pass ${BACKEND};\n")
+
     def test_probe_failure_pinned_tag_fallback_and_partial_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -1071,6 +1144,8 @@ class ModSecurityAdapterTests(unittest.TestCase):
                 target_port=18091,
                 upstream_port=18092,
                 ssl_port=18444,
+                env={"WAF_BENCH_MODSECURITY_REQ_BODY_NOFILES_LIMIT": "2097152"},
+                extra={"nginx_workers": 8},
             )
             run_calls: list[list[object]] = []
 
@@ -1100,6 +1175,10 @@ class ModSecurityAdapterTests(unittest.TestCase):
                 self.assertEqual(
                     launch["env"]["BACKEND"], "http://127.0.0.1:18092"
                 )
+                self.assertEqual(launch["env"]["NGINX_WORKER_PROCESSES"], "8")
+                self.assertEqual(
+                    launch["env"]["MODSEC_REQ_BODY_NOFILES_LIMIT"], "2097152"
+                )
                 started = adapter.start(opts)
                 self.assertEqual(started["state"], "running")
                 self.assertEqual(started["ports"]["target"], 18091)
@@ -1107,7 +1186,15 @@ class ModSecurityAdapterTests(unittest.TestCase):
                 run_call = run_calls[-1]
                 self.assertIn("PORT=18091", run_call)
                 self.assertIn("BACKEND=http://127.0.0.1:18092", run_call)
+                self.assertIn("NGINX_WORKER_PROCESSES=8", run_call)
+                self.assertIn("MODSEC_REQ_BODY_NOFILES_LIMIT=2097152", run_call)
                 self.assertIn("--network", run_call)
+                self.assertTrue(
+                    any(
+                        "99-waf-bench-body-buffer.conf" in str(item)
+                        for item in run_call
+                    )
+                )
                 with self.assertRaises(TargetBusyError):
                     AaWafAdapter().start(options_for(tmp_path))
                 status = adapter.status(opts, check_runtime=False)

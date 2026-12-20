@@ -44,6 +44,10 @@ A report is **complete** only when all of the following are true:
   `not_applicable`) with `value: null` and a reason; they make the report
   partial and are never treated as zero or as a pass.
 - `provenance` and `hashes` identify inputs/raw results with SHA-256 hashes.
+- `native_nginx` may optionally carry a measured no-WAF native Nginx baseline
+  (version, digest, workers, BlazeHTTP metrics, synthetic GET/POST scenarios,
+  and raw hashes). It is exported as `nativeNginx` in `site-entry.json` but
+  never substitutes for any of the four required WAF targets.
 
 An incomplete report is always marked `status: "partial"`, `complete: false`.
 It cannot be marked complete, cannot be marked `importable`, and cannot be

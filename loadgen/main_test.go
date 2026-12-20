@@ -65,6 +65,9 @@ func TestLoadgenKeepAliveConcurrencyAndBodyText(t *testing.T) {
 		if len(body) > 0 {
 			atomic.StoreInt64(&bodyBytesSeen, int64(len(body)))
 		}
+		if got := r.Header.Get("Content-Type"); got != "application/x-www-form-urlencoded" {
+			t.Errorf("Content-Type = %q, want application/x-www-form-urlencoded", got)
+		}
 		methodSeen.Store(r.Method)
 		mu.Lock()
 		connections[r.RemoteAddr] = struct{}{}
@@ -80,6 +83,7 @@ func TestLoadgenKeepAliveConcurrencyAndBodyText(t *testing.T) {
 		"-url", server.URL + "/allow",
 		"-method", "POST",
 		"-body-text", "abc123",
+		"-header", "Content-Type: application/x-www-form-urlencoded",
 		"-requests", "40",
 		"-concurrency", "2",
 		"-timeout", "5s",

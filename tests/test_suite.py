@@ -87,8 +87,10 @@ class AaWafVhostTests(unittest.TestCase):
             self.assertTrue(result.is_file())
             content = result.read_text(encoding="utf-8")
             self.assertIn("listen 18083;", content)
-            self.assertIn("proxy_pass http://192.0.2.10:18084;", content)
-            self.assertNotIn("http://192.0.2.10:18084/;", content)
+            self.assertIn("server 192.0.2.10:18084;", content)
+            self.assertIn("keepalive 128;", content)
+            self.assertIn("proxy_pass http://waf_bench_upstream;", content)
+            self.assertIn('proxy_set_header Connection "";', content)
             remaining = sorted(path.name for path in vhost.glob("*.conf"))
             self.assertEqual(remaining, ["99-waf-bench.conf"])
             backup = program.parent / "vhost-defaults-backup"
@@ -172,6 +174,49 @@ class SuiteHelperTests(unittest.TestCase):
             sampler.sample_once()
         self.assertEqual(len(sampler.samples), 1)
         self.assertAlmostEqual(sampler.peak_kib, 100.5 * 1024 + 1024 * 1024)
+
+    def test_count_worker_processes_from_top(self) -> None:
+        output = "\n".join(
+            [
+                "nginx: master process nginx -g daemon off;",
+                "nginx: worker process",
+                "nginx: worker process",
+                "nginx: worker process is shutting down",
+                "nginx: worker process",
+                "tcd service",
+            ]
+        )
+        self.assertEqual(suite.count_worker_processes_from_top(output), 3)
+
+    def test_sanitized_command_records_nginx_workers(self) -> None:
+        settings = suite.SuiteSettings(
+            corpus_dir=Path("."),
+            rules_path=Path("."),
+            rules_source="test",
+            output_dir=Path("."),
+            nginx_workers=24,
+        )
+        command = suite._sanitized_command(settings)
+        self.assertIn("--nginx-workers", command)
+        index = command.index("--nginx-workers")
+        self.assertEqual(command[index + 1], "24")
+
+    def test_target_options_apply_nginx_workers_to_every_target(self) -> None:
+        settings = suite.SuiteSettings(
+            corpus_dir=Path("."),
+            rules_path=Path("."),
+            rules_source="test",
+            output_dir=Path("."),
+            nginx_workers=8,
+            env={"WAF_BENCH_SAFELINE_SUBNET_PREFIX": "172.30.200"},
+        )
+        for target_id in suite.TARGET_ORDER:
+            options = suite._target_options(
+                target_id,
+                settings,
+                target_port=18081,
+            )
+            self.assertEqual(options.extra.get("nginx_workers"), 8)
 
     def test_cli_help_and_validation(self) -> None:
         script = Path(__file__).resolve().parents[1] / "scripts" / "bench-four-targets.py"

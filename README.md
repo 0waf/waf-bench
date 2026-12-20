@@ -1,7 +1,8 @@
 # waf-bench
 
 `waf-bench` is an open-source comparison benchmark harness for four WAF
-targets: 0waf, SafeLine CE, Baota aaWAF, and ModSecurity + OWASP CRS.
+targets: 0waf, SafeLine CE, Baota aaWAF, and ModSecurity + OWASP CRS. It also
+provides an optional native Nginx no-WAF performance baseline.
 
 The repository resolves the latest official image/package for every target on
 each online run, records exact versions, digests, package SHA-256 values, and
@@ -18,6 +19,7 @@ upstream/               Disposable HTTP upstream (Go)
 banstate/               Ban-state tool using the public 0waf Go module
 harness/                Python harness package and benchmark CLIs
 harness/adapters/       Shared lifecycle and version adapters for four targets
+harness/native_nginx.py Native Nginx (no WAF) baseline runner
 targets/                0waf, safeline, baota-aawaf, nginx-modsecurity manifests
 tools/                  Standalone Python helpers and report CLIs
 scripts/                Executable entrypoints, targetctl, corpus fetcher
@@ -41,6 +43,29 @@ overrides via environment variables and `scripts/targetctl.py`, while online
 runs refresh floating tags/URLs and record the resolved source and timestamp.
 See [docs/target-adapters.md](docs/target-adapters.md) and the per-target
 READMEs.
+
+## Native Nginx baseline
+
+`scripts/bench-native-nginx.py` measures an unmodified official Nginx image
+with the same disposable upstream, BlazeHTTP replay, synthetic loadgen,
+concurrency, and explicit `worker_processes` count as the WAF targets. It
+reports BlazeHTTP detection/FP/accuracy/RPS/latency/RSS and the synthetic
+GET/POST body scenarios. Nginx has no WAF, so attack requests are forwarded
+(HTTP 200) and detection is 0%; it is a performance reference only.
+
+```sh
+python3 scripts/bench-native-nginx.py \
+  --corpus .data/blazehttp/testcases \
+  --report-dir reports/<run-id> \
+  --nginx-workers 8
+```
+
+The default image is the pinned stable image `nginx:1.30.6`; override it with
+`--image` or `WAF_BENCH_NATIVE_NGINX_IMAGE`. Passing `--report-dir` attaches
+the measured `native_nginx` baseline to an existing reviewed four-target
+report and regenerates its validated bundle. Without `--report-dir`,
+`--output PATH` writes the standalone baseline JSON. The native baseline is
+optional; the four WAF targets remain required for `complete` status.
 
 ## Requirements
 

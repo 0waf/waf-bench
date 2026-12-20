@@ -43,6 +43,7 @@ type options struct {
 	name             string
 	target           string
 	method           string
+	headers          []string
 	bodyFile         string
 	bodyText         string
 	concurrency      int
@@ -160,6 +161,31 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&opts.name, "name", "", "optional scenario label included in JSON output")
 	fs.StringVar(&opts.target, "url", "", "target HTTP/HTTPS URL (required)")
 	fs.StringVar(&opts.method, "method", http.MethodGet, "HTTP method")
+	fs.Func(
+		"header",
+		"repeatable request header in 'Name: Value' form",
+		func(value string) error {
+			name, headerValue, ok := strings.Cut(value, ":")
+			name = strings.TrimSpace(name)
+			if !ok || name == "" {
+				return fmt.Errorf(
+					"invalid -header %q: expected 'Name: Value'",
+					value,
+				)
+			}
+			if strings.ContainsAny(value, "\r\n") {
+				return fmt.Errorf(
+					"invalid -header %q: newline characters are not allowed",
+					value,
+				)
+			}
+			opts.headers = append(
+				opts.headers,
+				name+": "+strings.TrimSpace(headerValue),
+			)
+			return nil
+		},
+	)
 	fs.StringVar(&opts.bodyFile, "body-file", "", "path to request body file")
 	fs.StringVar(&opts.bodyText, "body-text", "", "inline request body text")
 	fs.IntVar(&opts.concurrency, "concurrency", 1, "number of concurrent keep-alive workers")
@@ -385,6 +411,10 @@ func runWorker(
 			continue
 		}
 		req.Header.Set("User-Agent", defaultUserAgent)
+		for _, rawHeader := range opts.headers {
+			headerName, headerValue, _ := strings.Cut(rawHeader, ":")
+			req.Header.Set(strings.TrimSpace(headerName), strings.TrimSpace(headerValue))
+		}
 
 		reqStart := time.Now()
 		resp, err := client.Do(req)

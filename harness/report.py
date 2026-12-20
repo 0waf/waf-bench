@@ -566,6 +566,109 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     )
     lines.append("")
 
+    native = summary.get("native_nginx")
+    if isinstance(native, dict):
+        lines.append("## Native Nginx baseline (no WAF)")
+        lines.append("")
+        lines.append(
+            f"- Version: {_cell(native.get('version'))}; "
+            f"digest: {_cell(native.get('digest'))}"
+        )
+        lines.append(
+            f"- Workers: configured {_cell(native.get('worker_processes'))}; "
+            f"observed {_cell(native.get('observed_worker_processes'))}"
+        )
+        lines.append(
+            "- Nginx has no WAF: requests pass through to the disposable "
+            "upstream, so attacks are not blocked and detection is 0%."
+        )
+        lines.append("")
+        lines.append(
+            "| Target | Detection | FP rate | Accuracy | RPS | Latency ms | RSS KiB |"
+        )
+        lines.append("| --- | ---: | ---: | ---: | ---: | --- | ---: |")
+        native_metrics = (
+            native.get("metrics") if isinstance(native.get("metrics"), dict) else {}
+        )
+        values = [
+            _format_metric(native_metrics.get(metric_name), metric_name)
+            for metric_name in REQUIRED_METRICS
+        ]
+        lines.append(
+            "| native-nginx | "
+            + " | ".join(_cell(value) for value in values)
+            + " |"
+        )
+        lines.append("")
+        synthetic = (
+            native.get("synthetic")
+            if isinstance(native.get("synthetic"), dict)
+            else None
+        )
+        if synthetic is not None:
+            lines.append("### Native Nginx synthetic requests")
+            lines.append("")
+            lines.append(
+                f"- Concurrency: {_cell(synthetic.get('concurrency'))}; "
+                f"warmup: {_cell(synthetic.get('warmup'))}; "
+                f"duration per scenario: {_cell(synthetic.get('duration'))}; "
+                f"peak RSS: {_cell(synthetic.get('peak_rss_kib'))} KiB"
+            )
+            lines.append("")
+            lines.append(
+                "| Scenario | RPS | P95 ms | Requests | Completed | Errors | Status counts |"
+            )
+            lines.append("| --- | ---: | ---: | ---: | ---: | ---: | --- |")
+            scenarios = (
+                synthetic.get("scenarios")
+                if isinstance(synthetic.get("scenarios"), dict)
+                else {}
+            )
+            for scenario_name in (
+                "benign_get",
+                "attack_get",
+                "body_4k_allow",
+                "body_64k_allow",
+                "body_1m_allow",
+            ):
+                item = scenarios.get(scenario_name)
+                if not isinstance(item, dict):
+                    lines.append(
+                        f"| {scenario_name} | MISSING | MISSING | MISSING | "
+                        "MISSING | MISSING | MISSING |"
+                    )
+                    continue
+                latency = (
+                    item.get("latency_ms")
+                    if isinstance(item.get("latency_ms"), dict)
+                    else {}
+                )
+                status_counts = (
+                    item.get("status_counts")
+                    if isinstance(item.get("status_counts"), dict)
+                    else {}
+                )
+                status_text = ", ".join(
+                    f"{code}: {count}"
+                    for code, count in sorted(status_counts.items())
+                )
+                lines.append(
+                    "| "
+                    + " | ".join(
+                        [
+                            scenario_name,
+                            _cell(item.get("requests_per_sec")),
+                            _cell(latency.get("p95")),
+                            _cell(item.get("total_requests")),
+                            _cell(item.get("completed_requests")),
+                            _cell(item.get("error_count")),
+                            _cell(status_text),
+                        ]
+                    )
+                    + " |"
+                )
+            lines.append("")
+
     provenance = summary.get("provenance") if isinstance(summary.get("provenance"), dict) else {}
     lines.append("## Provenance and hashes")
     lines.append("")
@@ -578,6 +681,32 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     else:
         command_text = command
     lines.append(f"- Command: {_cell(command_text)}")
+    scenario = (
+        provenance.get("scenario")
+        if isinstance(provenance.get("scenario"), dict)
+        else {}
+    )
+    observed_workers = scenario.get("observed_worker_processes")
+    if isinstance(observed_workers, dict) and observed_workers:
+        workers_text = ", ".join(
+            f"{name}={value}" for name, value in observed_workers.items()
+        )
+        configured = scenario.get("nginx_workers")
+        prefix = (
+            f"configured {_cell(configured)}; " if configured is not None else ""
+        )
+        lines.append(f"- Worker processes: {prefix}{_cell(workers_text)}")
+    if scenario.get("client_body_buffer_size") or scenario.get("upstream_keepalive"):
+        profile_parts = []
+        if scenario.get("client_body_buffer_size"):
+            profile_parts.append(
+                f"client_body_buffer_size={_cell(scenario.get('client_body_buffer_size'))}"
+            )
+        if scenario.get("upstream_keepalive") is not None:
+            profile_parts.append(
+                f"upstream_keepalive={_cell(scenario.get('upstream_keepalive'))}"
+            )
+        lines.append(f"- Benchmark profile: {', '.join(profile_parts)}")
     inputs = provenance.get("inputs")
     if isinstance(inputs, list) and inputs:
         lines.append("")

@@ -96,6 +96,7 @@ class TargetMeasurement:
     raw_summary: dict[str, Any]
     raw_sha256: str
     rss_containers: list[str]
+    worker_processes: int | None = None
 
 
 @dataclass
@@ -481,6 +482,54 @@ def select_rss_containers(target_id: str, started: Mapping[str, Any]) -> list[st
     return containers
 
 
+def select_worker_container(target_id: str, started: Mapping[str, Any]) -> str | None:
+    containers = [
+        str(item)
+        for item in (started.get("containers") or [])
+        if str(item).strip()
+    ]
+    if target_id == "safeline":
+        return "safeline-tengine"
+    if target_id == "baota-aawaf":
+        openresty = [
+            name for name in containers if "openresty" in name.lower()
+        ]
+        return openresty[0] if openresty else None
+    return containers[0] if containers else None
+
+
+def count_worker_processes_from_top(output: str) -> int:
+    """Count nginx/openresty worker processes in ``docker top`` output."""
+
+    count = 0
+    for line in output.splitlines():
+        lowered = line.lower()
+        if "worker process" in lowered and "shutting down" not in lowered:
+            count += 1
+    return count
+
+
+def observe_worker_processes(
+    target_id: str,
+    started: Mapping[str, Any],
+) -> int | None:
+    container = select_worker_container(target_id, started)
+    if container is None:
+        return None
+    try:
+        result = run_command(
+            ["docker", "top", container, "-eo", "pid,ppid,comm,args"],
+            timeout=20,
+        )
+    except Exception as exc:  # noqa: BLE001 - worker count is evidence only
+        log(f"[{target_id}] could not inspect worker processes: {exc}")
+        return None
+    if result.returncode != 0:
+        return None
+    count = count_worker_processes_from_top(result.stdout)
+    return count if count > 0 else None
+
+
 def build_0waf_pack(
     image_ref: str,
     *,
@@ -559,6 +608,8 @@ def _target_options(
         env["WAF_BENCH_SAFELINE_SUBNET_PREFIX"] = pick_free_subnet_prefix(
             docker_network_subnets()
         )
+    merged_extra = dict(extra or {})
+    merged_extra["nginx_workers"] = settings.nginx_workers
     return ResolveOptions(
         env=env,
         use_cache=settings.use_cache,
@@ -567,7 +618,7 @@ def _target_options(
         target_port=target_port,
         upstream_port=upstream_port,
         ssl_port=ssl_port,
-        extra=dict(extra or {}),
+        extra=merged_extra,
     )
 
 
@@ -633,7 +684,6 @@ def measure_target(
                 work_dir=context.work_dir / "pack-0waf",
             )
             options.extra["pack_path"] = str(pack_path)
-            options.extra["nginx_workers"] = settings.nginx_workers
         if target_id in {"safeline", "baota-aawaf"}:
             options.extra["site_port"] = target_port
             options.extra["upstream_url"] = (
@@ -662,6 +712,11 @@ def measure_target(
             raise PerfFailure(f"[{target_id}] start returned no container names")
         base_url = f"http://127.0.0.1:{target_port}"
         wait_for_target_smoke(base_url)
+        worker_processes = observe_worker_processes(target_id, started)
+        if worker_processes is not None:
+            log(f"[{target_id}] observed {worker_processes} worker processes")
+        else:
+            log(f"[{target_id}] worker process count unavailable")
 
         raw_path = context.raw_dir / f"{target_id}.json"
         raw_path.parent.mkdir(parents=True, exist_ok=True)
@@ -725,6 +780,7 @@ def measure_target(
             raw_summary=raw_summary,
             raw_sha256=sha256_bytes(raw_bytes),
             rss_containers=rss_containers,
+            worker_processes=worker_processes,
         )
     finally:
         if prepared is not None:
@@ -785,6 +841,8 @@ def _sanitized_command(settings: SuiteSettings) -> list[str]:
         str(settings.warmup),
         "--timeout",
         settings.timeout,
+        "--nginx-workers",
+        str(settings.nginx_workers),
     ]
 
 
@@ -904,6 +962,13 @@ def build_summary_input(
             "measured_runs": settings.runs,
             "warmup_runs": settings.warmup,
             "timeout": settings.timeout,
+            "nginx_workers": settings.nginx_workers,
+            "client_body_buffer_size": "20m",
+            "upstream_keepalive": 128,
+            "observed_worker_processes": {
+                target_id: measurements[target_id].worker_processes
+                for target_id in TARGET_ORDER
+            },
             "primary_metrics": (
                 "BlazeHTTP full scope, conservative basis: HTTP 403 is a WAF "
                 "block; unresolved requests count as non-blocks"
@@ -1163,7 +1228,10 @@ No corpus, rules, images, or raw results are committed by this script.
     parser.add_argument(
         "--nginx-workers",
         default=str(DEFAULT_NGINX_WORKERS),
-        help=f"0waf NGINX worker_processes value (default: {DEFAULT_NGINX_WORKERS})",
+        help=(
+            "Nginx/Tengine/OpenResty worker_processes value applied to all "
+            f"four targets (default: {DEFAULT_NGINX_WORKERS})"
+        ),
     )
     parser.add_argument(
         "--origin",

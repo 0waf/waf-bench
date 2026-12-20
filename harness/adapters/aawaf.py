@@ -13,6 +13,7 @@ import tempfile
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..errors import PerfFailure, PerfSkip
 from . import docker as docker_utils
@@ -448,13 +449,25 @@ def configure_benchmark_vhost(
         if destination.exists():
             destination.unlink()
         shutil.move(str(existing), str(destination))
-    normalized_upstream = upstream_url.rstrip("/")
+    parsed = urlsplit(upstream_url.rstrip("/"))
+    if parsed.scheme != "http" or not parsed.hostname:
+        raise PerfFailure(
+            "aaWAF benchmark upstream must be an http://host:port URL"
+        )
+    host = parsed.hostname
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port or 80
     vhost = (
+        "upstream waf_bench_upstream {\n"
+        f"    server {host}:{port};\n"
+        "    keepalive 128;\n"
+        "}\n\n"
         "server {\n"
         f"    listen {int(site_port)};\n"
         "    server_name _;\n"
         "    location / {\n"
-        f"        proxy_pass {normalized_upstream};\n"
+        "        proxy_pass http://waf_bench_upstream;\n"
         "        proxy_http_version 1.1;\n"
         '        proxy_set_header Connection "";\n'
         "        proxy_set_header Host $host;\n"
@@ -468,6 +481,64 @@ def configure_benchmark_vhost(
     destination_vhost = vhost_dir / _BENCH_VHOST_NAME
     destination_vhost.write_text(vhost, encoding="utf-8")
     return destination_vhost
+
+
+def set_worker_processes(program_dir: Path, workers: int) -> Path:
+    """Pin aaWAF OpenResty worker_processes for the benchmark run."""
+
+    if not isinstance(workers, int) or workers <= 0:
+        raise PerfFailure("aaWAF worker_processes must be a positive integer")
+    nginx_conf = Path(program_dir) / "nginx" / "conf" / "nginx.conf"
+    if not nginx_conf.is_file():
+        raise PerfFailure("aaWAF nginx.conf is missing")
+    try:
+        text = nginx_conf.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PerfFailure(f"failed to read aaWAF nginx.conf: {exc}") from exc
+    pattern = re.compile(
+        r"^[ \t]*#?[ \t]*worker_processes[ \t]+[^;\r\n]+;",
+        re.MULTILINE,
+    )
+    if pattern.search(text) is None:
+        raise PerfFailure(
+            "aaWAF nginx.conf has no worker_processes directive to pin"
+        )
+    nginx_conf.write_text(
+        pattern.sub(f"worker_processes {workers};", text, count=1),
+        encoding="utf-8",
+    )
+    return nginx_conf
+
+
+def set_client_body_buffer_size(
+    program_dir: Path,
+    buffer_size: str = "20m",
+) -> Path:
+    """Normalize aaWAF's body buffer for the benchmark body scenarios."""
+
+    value = buffer_size.strip()
+    if not value:
+        raise PerfFailure("aaWAF client_body_buffer_size must not be empty")
+    nginx_conf = Path(program_dir) / "nginx" / "conf" / "nginx.conf"
+    if not nginx_conf.is_file():
+        raise PerfFailure("aaWAF nginx.conf is missing")
+    try:
+        text = nginx_conf.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PerfFailure(f"failed to read aaWAF nginx.conf: {exc}") from exc
+    pattern = re.compile(
+        r"^([ \t]*)client_body_buffer_size[ \t]+[^;\r\n]+;",
+        re.MULTILINE,
+    )
+    if pattern.search(text) is None:
+        raise PerfFailure(
+            "aaWAF nginx.conf has no client_body_buffer_size directive"
+        )
+    nginx_conf.write_text(
+        pattern.sub(rf"\g<1>client_body_buffer_size {value};", text, count=1),
+        encoding="utf-8",
+    )
+    return nginx_conf
 
 
 def configure_benchmark_runtime(program_dir: Path) -> dict[str, Any]:
@@ -791,6 +862,11 @@ class AaWafAdapter(BaseAdapter):
         (program_dir / "mysql" / "data").mkdir(parents=True, exist_ok=True)
         (program_dir / "mysql" / "conf").mkdir(parents=True, exist_ok=True)
         benchmark_profile = configure_benchmark_runtime(program_dir)
+        workers_raw = options.extra.get("nginx_workers")
+        workers = int(workers_raw) if workers_raw is not None else None
+        if workers is not None:
+            set_worker_processes(program_dir, workers)
+            set_client_body_buffer_size(program_dir)
         state["artifacts"] = {
             "program_dir": str(program_dir),
             "images_dir": str(images_dir),
@@ -799,6 +875,7 @@ class AaWafAdapter(BaseAdapter):
             "nested_images": extracted_images,
             "program_extract": program_extract,
             "benchmark_profile": benchmark_profile,
+            "worker_processes": workers,
         }
         return state
 

@@ -196,6 +196,110 @@ def extract_compose_images(text: str) -> list[str]:
     return images
 
 
+def set_worker_processes_config(path: Path, workers: int) -> None:
+    """Pin worker_processes in a SafeLine tengine nginx.conf copy."""
+
+    if not isinstance(workers, int) or workers <= 0:
+        raise PerfFailure("SafeLine worker_processes must be a positive integer")
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PerfFailure(f"failed to read SafeLine nginx.conf: {exc}") from exc
+    pattern = re.compile(
+        r"^[ \t]*#?[ \t]*worker_processes[ \t]+[^;\r\n]+;",
+        re.MULTILINE,
+    )
+    if pattern.search(text) is None:
+        updated = f"worker_processes {workers};\n{text}"
+    else:
+        updated = pattern.sub(f"worker_processes {workers};", text, count=1)
+    Path(path).write_text(updated, encoding="utf-8")
+
+
+def set_client_body_buffer_size_config(
+    path: Path,
+    buffer_size: str = "20m",
+) -> None:
+    """Normalize the staged SafeLine nginx body buffer for benchmarks."""
+
+    value = buffer_size.strip()
+    if not value:
+        raise PerfFailure("SafeLine client_body_buffer_size must not be empty")
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PerfFailure(f"failed to read SafeLine nginx.conf: {exc}") from exc
+    pattern = re.compile(
+        r"^([ \t]*)client_body_buffer_size[ \t]+[^;\r\n]+;",
+        re.MULTILINE,
+    )
+    if pattern.search(text) is None:
+        raise PerfFailure(
+            "SafeLine nginx.conf has no client_body_buffer_size directive"
+        )
+    Path(path).write_text(
+        pattern.sub(
+            rf"\g<1>client_body_buffer_size {value};",
+            text,
+            count=1,
+        ),
+        encoding="utf-8",
+    )
+
+
+def stage_tengine_nginx_config(
+    image_ref: str,
+    target_dir: Path,
+    workers: int,
+) -> Path:
+    """Copy the tengine template from its image and pin worker_processes."""
+
+    if not image_ref.strip():
+        raise PerfFailure("SafeLine tengine image reference is missing")
+    if not isinstance(workers, int) or workers <= 0:
+        raise PerfFailure("SafeLine worker_processes must be a positive integer")
+    target_dir = Path(target_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    create = docker_utils.run_docker(["create", image_ref], timeout=60)
+    if create.returncode != 0:
+        detail = (create.stderr or create.stdout).strip()[-400:]
+        raise PerfFailure(
+            "failed to create SafeLine tengine container for config staging"
+            + (f": {detail}" if detail else "")
+        )
+    lines = [line.strip() for line in create.stdout.splitlines() if line.strip()]
+    container_id = lines[-1] if lines else ""
+    if not container_id:
+        raise PerfFailure(
+            "docker create returned no container id for SafeLine tengine"
+        )
+    try:
+        copied = docker_utils.run_docker(
+            [
+                "cp",
+                f"{container_id}:/root/nginx/.",
+                str(target_dir),
+            ],
+            timeout=120,
+        )
+        if copied.returncode != 0:
+            detail = (copied.stderr or copied.stdout).strip()[-400:]
+            raise PerfFailure(
+                "failed to copy SafeLine tengine nginx template"
+                + (f": {detail}" if detail else "")
+            )
+    finally:
+        docker_utils.run_docker(["rm", "-f", container_id], timeout=60)
+    config_path = target_dir / "nginx.conf"
+    if not config_path.is_file():
+        raise PerfFailure(
+            "SafeLine tengine template does not contain nginx.conf"
+        )
+    set_worker_processes_config(config_path, workers)
+    set_client_body_buffer_size_config(config_path)
+    return config_path
+
+
 def expand_compose_variables(
     expression: str,
     variables: Mapping[str, str],
@@ -698,6 +802,26 @@ class SafeLineAdapter(BaseAdapter):
                 os.chmod(resources / name, 0o700)
             except OSError:
                 pass
+        workers_raw = options.extra.get("nginx_workers")
+        if workers_raw is not None:
+            workers = int(workers_raw)
+            tengine_ref = next(
+                (
+                    str(item.get("ref") or "")
+                    for item in resolution.get("images") or []
+                    if item.get("role") == "tengine"
+                ),
+                "",
+            )
+            if not tengine_ref:
+                raise PerfFailure(
+                    "SafeLine resolution is missing the tengine image reference"
+                )
+            stage_tengine_nginx_config(
+                tengine_ref,
+                resources / "nginx",
+                workers,
+            )
         compose_path = runtime_dir / "compose.yaml"
         compose_path.write_bytes(compose_bytes)
         os.chmod(compose_path, 0o600)

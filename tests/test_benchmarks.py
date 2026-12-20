@@ -243,6 +243,7 @@ class ConfigRenderingTests(unittest.TestCase):
         self.assertIn("keepalive 128;", http_conf)
         self.assertIn("server 127.0.0.1:18102;", http_conf)
         self.assertIn("listen 127.0.0.1:18101;", http_conf)
+        self.assertIn("client_body_buffer_size 20m;", http_conf)
         self.assertIn("worker_processes 8;", nginx_conf)
         self.assertIn("worker_connections 1024;", nginx_conf)
         self.assertIn("daemon off;", nginx_conf)

@@ -64,6 +64,73 @@ def latency_metric(value: float = 1.0) -> dict[str, object]:
     )
 
 
+def native_baseline() -> dict[str, object]:
+    def scenario(status: str = "200") -> dict[str, object]:
+        return {
+            "requests_per_sec": 1234.5,
+            "elapsed_seconds": 10.0,
+            "total_requests": 12345,
+            "completed_requests": 12345,
+            "error_count": 0,
+            "status_counts": {status: 12345},
+            "latency_ms": {
+                "mean": 1.0,
+                "p50": 0.9,
+                "p95": 1.4,
+                "p99": 1.8,
+            },
+        }
+
+    return {
+        "product": "Nginx",
+        "version": "1.30.6",
+        "digest": SHA_F,
+        "digest_kind": "repo_digest",
+        "source": {
+            "kind": "docker-image",
+            "reference": "nginx:1.30.6",
+            "url": None,
+            "override": None,
+            "latest": False,
+            "resolved_at": TS,
+        },
+        "version_evidence": ["probe:nginx -v=nginx/1.30.6"],
+        "worker_processes": 8,
+        "observed_worker_processes": 8,
+        "metrics": {
+            "detection": measured(0.0),
+            "false_positive_rate": measured(0.0),
+            "accuracy": measured(0.98),
+            "rps": measured(1234.5),
+            "latency_ms": latency_metric(),
+            "rss_kib": measured(4096.0),
+        },
+        "synthetic": {
+            "runId": "test-native-synthetic",
+            "date": "2026-01-02",
+            "command": "waf-bench native Nginx baseline",
+            "concurrency": 64,
+            "warmup": "2s",
+            "duration": "10s",
+            "scenarios": {
+                "benign_get": scenario(),
+                "attack_get": scenario(),
+                "body_4k_allow": scenario(),
+                "body_64k_allow": scenario(),
+                "body_1m_allow": scenario(),
+            },
+            "peak_rss_kib": 4096.0,
+            "worker_processes": 8,
+            "notes": ["test baseline"],
+        },
+        "raw_results": {
+            "blazehttp": "a" * 64,
+            "synthetic": "b" * 64,
+        },
+        "notes": ["test baseline"],
+    }
+
+
 def make_raw_summary() -> dict[str, object]:
     """Build a synthetic complete report input (test values only)."""
 
@@ -387,6 +454,45 @@ class ReportValidationTests(unittest.TestCase):
         )
         self.assertEqual(entry["ruleset"]["sha256"], BARE_B)
         self.assertEqual(validate_site_index([entry]), [])
+
+    def test_optional_native_nginx_baseline_is_validated_and_mapped(self) -> None:
+        raw = make_raw_summary()
+        raw["native_nginx"] = native_baseline()
+        summary = finalized(raw)
+        result = validate_summary(summary)
+        self.assertEqual(result.errors, [])
+        self.assertTrue(result.complete)
+        entry = build_site_entry(
+            summary,
+            "1" * 64,
+            report_path="reports/test-run-0001/summary.json",
+        )
+        native = entry["nativeNginx"]
+        self.assertEqual(native["version"], "1.30.6")
+        self.assertEqual(native["workerProcesses"], 8)
+        self.assertEqual(
+            set(native["synthetic"]["scenarios"]),
+            {
+                "benign_get",
+                "attack_get",
+                "body_4k_allow",
+                "body_64k_allow",
+                "body_1m_allow",
+            },
+        )
+        self.assertEqual(validate_site_index([entry]), [])
+
+        raw["native_nginx"]["observed_worker_processes"] = 7
+        bad = finalized(raw)
+        bad_result = validate_summary(bad)
+        self.assertFalse(bad_result.complete)
+        self.assertTrue(
+            any(
+                "observed_worker_processes must match" in error
+                for error in bad_result.errors
+            ),
+            bad_result.errors,
+        )
 
     def test_missing_target_is_not_complete_and_cannot_be_marked_complete(self) -> None:
         raw = make_raw_summary()

@@ -1,6 +1,6 @@
 [
   {
-    "id": "2026-12-20-four-target",
+    "id": "four-target-20261220-081245",
     "date": "2026-12-20",
     "reportPath": "reports/2026-12-20-four-target/summary.json",
     "versions": [
@@ -42,6 +42,176 @@
       "docker": "29.5.3",
       "cpuset": "0-23"
     },
-    "sha256": "346654003f8fb7350eca767d149f5688e8fc1a3d5f2c508da3ae2ec5aee86a0a"
+    "sha256": "5eeb2eddfac7d1d0b92d4cc9da9024ad855cb93a71d146576cc7874a90363a24",
+    "nativeNginx": {
+      "product": "Nginx",
+      "version": "1.30.6",
+      "digest": "sha256:42c68eab6f7e22611786a9fe1d1c019e275c50185bd54b8f75dc2b9184322703",
+      "workerProcesses": 8,
+      "metrics": {
+        "detection": {
+          "status": "measured",
+          "value": 0.0,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "false_positive_rate": {
+          "status": "measured",
+          "value": 0.0,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "accuracy": {
+          "status": "measured",
+          "value": 0.9805767925140951,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "rps": {
+          "status": "measured",
+          "value": 43303.65151986665,
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "latency_ms": {
+          "status": "measured",
+          "value": {
+            "mean": 1.3258359446629795,
+            "p50": 0.798121,
+            "p95": 4.118537,
+            "p99": 5.987139
+          },
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "rss_kib": {
+          "status": "measured",
+          "value": 13885.44,
+          "containers": [
+            "waf-bench-native-nginx-af7c27897d"
+          ],
+          "method": "peak sum of docker stats MemUsage sampled during the replay"
+        }
+      },
+      "synthetic": {
+        "runId": "2026-12-20-native-nginx-synthetic",
+        "date": "2026-12-20",
+        "command": "waf-bench Native Nginx baseline via loadgen (GET + POST bodies, concurrency 64, 8 workers, 2s warmup, 10s per scenario)",
+        "concurrency": 64,
+        "warmup": "2s",
+        "duration": "10s",
+        "environment": {
+          "host": "debian",
+          "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+          "cpu_count": 24,
+          "memory": "21.5 GiB",
+          "memory_total_kib": 22542000,
+          "kernel": "6.18.33.1-microsoft-standard-WSL2",
+          "docker": "29.5.3",
+          "cpuset": "0-23",
+          "origin": "self-hosted-workstation",
+          "upstream": "disposable Go HTTP upstream on loopback (upstream/)",
+          "os": "Linux 6.18.33.1-microsoft-standard-WSL2 x86_64",
+          "architecture": "x86_64",
+          "python_version": "3.13.5"
+        },
+        "scenarios": {
+          "benign_get": {
+            "requests_per_sec": 80484.46743942967,
+            "elapsed_seconds": 10.001109849,
+            "total_requests": 804934,
+            "completed_requests": 804934,
+            "error_count": 0,
+            "status_counts": {
+              "200": 804934
+            },
+            "latency_ms": {
+              "mean": 0.7849523387246655,
+              "p50": 0.636537,
+              "p95": 1.90122,
+              "p99": 3.043169
+            },
+            "attempts_per_sec": 80484.46743942967
+          },
+          "attack_get": {
+            "requests_per_sec": 80187.24781155211,
+            "elapsed_seconds": 10.000555224,
+            "total_requests": 801917,
+            "completed_requests": 801917,
+            "error_count": 0,
+            "status_counts": {
+              "200": 801917
+            },
+            "latency_ms": {
+              "mean": 0.7876257720187999,
+              "p50": 0.637093,
+              "p95": 1.93322,
+              "p99": 3.019612
+            },
+            "attempts_per_sec": 80187.24781155211
+          },
+          "body_4k_allow": {
+            "requests_per_sec": 73256.17810632127,
+            "elapsed_seconds": 10.000931238,
+            "total_requests": 732630,
+            "completed_requests": 732630,
+            "error_count": 0,
+            "status_counts": {
+              "200": 732630
+            },
+            "latency_ms": {
+              "mean": 0.8620629555819446,
+              "p50": 0.704622,
+              "p95": 2.126378,
+              "p99": 3.295767
+            },
+            "attempts_per_sec": 73256.17810632127
+          },
+          "body_64k_allow": {
+            "requests_per_sec": 31800.783033530653,
+            "elapsed_seconds": 10.000980154,
+            "total_requests": 318039,
+            "completed_requests": 318039,
+            "error_count": 0,
+            "status_counts": {
+              "200": 318039
+            },
+            "latency_ms": {
+              "mean": 1.9355960712051037,
+              "p50": 1.630985,
+              "p95": 4.408234,
+              "p99": 6.073787
+            },
+            "attempts_per_sec": 31800.783033530653
+          },
+          "body_1m_allow": {
+            "requests_per_sec": 3467.43889107424,
+            "elapsed_seconds": 10.006520977,
+            "total_requests": 34697,
+            "completed_requests": 34697,
+            "error_count": 0,
+            "status_counts": {
+              "200": 34697
+            },
+            "latency_ms": {
+              "mean": 18.42190302775456,
+              "p50": 16.47983,
+              "p95": 34.187499,
+              "p99": 39.328467
+            },
+            "attempts_per_sec": 3467.43889107424
+          }
+        },
+        "peak_rss_kib": 88422.4,
+        "worker_processes": 8,
+        "notes": [
+          "Native Nginx has no WAF; every request is proxied to the disposable upstream.",
+          "Benign GET and all POST body scenarios expect HTTP 200; the SQLi GET also expects HTTP 200 because no WAF blocks it.",
+          "Nginx worker_processes is pinned explicitly; the observed worker count is recorded in the report summary."
+        ]
+      },
+      "rawResults": {
+        "blazehttp": "9d98adf7ef1461486498f71131e204f6f43b9778c38b670bbe8e669cb08e6a40",
+        "synthetic": "4040bf5d5f990828d3242650ea08c117e8fe63d83ba5b1124d5c6f1bae311eba"
+      }
+    }
   }
 ]

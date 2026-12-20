@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -31,6 +32,10 @@ printf 'RULE_COUNT='; grep -rhoE 'id:[0-9]+' /opt/owasp-crs/rules/*.conf 2>/dev/
 """
 
 _TAG_CRS_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)+)(?:-|$)")
+_PROXY_CONNECTION_LINE = "proxy_set_header Connection $connection_upgrade;"
+_PROXY_BACKEND_TEMPLATE = (
+    "/etc/nginx/templates/includes/proxy_backend.conf.template"
+)
 
 
 def parse_probe_output(text: str) -> dict[str, Any]:
@@ -52,6 +57,21 @@ def parse_probe_output(text: str) -> dict[str, Any]:
             count = None
         parsed[key.lower()] = count if count is not None and count >= 0 else None
     return parsed
+
+
+def patch_proxy_backend_template(text: str) -> str:
+    """Force upstream keep-alive in the ModSecurity proxy backend template."""
+
+    if _PROXY_CONNECTION_LINE not in text:
+        raise PerfFailure(
+            "ModSecurity proxy backend template has no expected "
+            "Connection header directive"
+        )
+    return text.replace(
+        _PROXY_CONNECTION_LINE,
+        'proxy_set_header Connection "";',
+        1,
+    )
 
 
 def _crs_version_from_pinned_tag(ref: str) -> str | None:
@@ -230,6 +250,53 @@ class ModSecurityAdapter(BaseAdapter):
     ) -> dict[str, Any]:
         state = super()._prepare(options, resolution, state_dir, runtime_dir)
         settings = self._launch_settings(options, state)
+        env = {
+            "PORT": str(settings["target_port"]),
+            "SSL_PORT": str(settings["ssl_port"]),
+            "BACKEND": settings["backend"],
+            "SERVER_NAME": settings["server_name"],
+            "MODSEC_RULE_ENGINE": "on",
+            "BLOCKING_PARANOIA": settings["paranoia"],
+            "ANOMALY_INBOUND": settings["anomaly_inbound"],
+            "ANOMALY_OUTBOUND": settings["anomaly_outbound"],
+        }
+        image_ref = (resolution.get("image") or {}).get("ref")
+        proxy_template_text = ""
+        if image_ref:
+            try:
+                proxy_template_text = docker_utils.probe_image(
+                    str(image_ref),
+                    f"cat {_PROXY_BACKEND_TEMPLATE}",
+                )
+            except PerfFailure:
+                proxy_template_text = ""
+        proxy_template_path: Path | None = None
+        if proxy_template_text and _PROXY_CONNECTION_LINE in proxy_template_text:
+            proxy_template_path = runtime_dir / "proxy_backend.conf.template"
+            proxy_template_path.write_text(
+                patch_proxy_backend_template(proxy_template_text),
+                encoding="utf-8",
+            )
+            os.chmod(proxy_template_path, 0o644)
+            env["BACKEND"] = "http://waf_bench_backend"
+        workers_raw = options.extra.get("nginx_workers")
+        if workers_raw is not None:
+            workers = int(workers_raw)
+            if workers <= 0:
+                raise PerfFailure(
+                    "ModSecurity worker_processes must be a positive integer"
+                )
+            env["NGINX_WORKER_PROCESSES"] = str(workers)
+        for env_name, container_env in (
+            ("WAF_BENCH_MODSECURITY_REQ_BODY_LIMIT", "MODSEC_REQ_BODY_LIMIT"),
+            (
+                "WAF_BENCH_MODSECURITY_REQ_BODY_NOFILES_LIMIT",
+                "MODSEC_REQ_BODY_NOFILES_LIMIT",
+            ),
+        ):
+            value = env_value(options, env_name)
+            if value:
+                env[container_env] = value
         launch = {
             "image": (resolution.get("image") or {}).get("ref"),
             "ports": {
@@ -237,20 +304,29 @@ class ModSecurityAdapter(BaseAdapter):
                 "ssl": settings["ssl_port"],
                 "upstream": settings["upstream_port"],
             },
-            "env": {
-                "PORT": str(settings["target_port"]),
-                "SSL_PORT": str(settings["ssl_port"]),
-                "BACKEND": settings["backend"],
-                "SERVER_NAME": settings["server_name"],
-                "MODSEC_RULE_ENGINE": "on",
-                "BLOCKING_PARANOIA": settings["paranoia"],
-                "ANOMALY_INBOUND": settings["anomaly_inbound"],
-                "ANOMALY_OUTBOUND": settings["anomaly_outbound"],
-            },
+            "env": env,
+            "keepalive_upstream": proxy_template_path is not None,
         }
         launch_path = runtime_dir / "launch.json"
         write_json_atomic(launch_path, launch, mode=0o600)
-        state["artifacts"] = {"launch_path": str(launch_path)}
+        body_buffer_conf = runtime_dir / "client-body-buffer.conf"
+        body_buffer_conf.write_text(
+            "client_body_buffer_size 20m;\n"
+            "upstream waf_bench_backend {\n"
+            f"    server 127.0.0.1:{int(settings['upstream_port'])};\n"
+            "    keepalive 128;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        os.chmod(body_buffer_conf, 0o644)
+        state["artifacts"] = {
+            "launch_path": str(launch_path),
+            "body_buffer_conf": str(body_buffer_conf),
+        }
+        if proxy_template_path is not None:
+            state["artifacts"]["proxy_backend_template"] = str(
+                proxy_template_path
+            )
         return state
 
     def _start(
@@ -292,6 +368,22 @@ class ModSecurityAdapter(BaseAdapter):
             "host",
             "--restart=no",
         ]
+        body_buffer_conf = artifacts.get("body_buffer_conf")
+        if body_buffer_conf and Path(body_buffer_conf).is_file():
+            args.extend(
+                [
+                    "-v",
+                    f"{body_buffer_conf}:/etc/nginx/conf.d/99-waf-bench-body-buffer.conf:ro",
+                ]
+            )
+        proxy_template = artifacts.get("proxy_backend_template")
+        if proxy_template and Path(proxy_template).is_file():
+            args.extend(
+                [
+                    "-v",
+                    f"{proxy_template}:{_PROXY_BACKEND_TEMPLATE}:ro",
+                ]
+            )
         for key, value in env_settings.items():
             args.extend(["-e", f"{key}={value}"])
         args.append(image_ref)
@@ -305,14 +397,22 @@ class ModSecurityAdapter(BaseAdapter):
         if not docker_utils.container_running(name):
             docker_utils.run_docker(["rm", "-f", name], timeout=60)
             raise PerfFailure(f"ModSecurity container {name} exited after start")
+        launch_ports = (
+            launch.get("ports")
+            if isinstance(launch.get("ports"), dict)
+            else {}
+        )
+        upstream_port = launch_ports.get("upstream")
+        if not isinstance(upstream_port, int):
+            upstream_port = self._launch_settings(options, state)[
+                "upstream_port"
+            ]
         return {
             "containers": [name],
             "ports": {
                 "target": int(env_settings["PORT"]),
                 "ssl": int(env_settings["SSL_PORT"]),
-                "upstream": int(
-                    str(env_settings["BACKEND"]).rsplit(":", 1)[-1]
-                ),
+                "upstream": int(upstream_port),
             },
         }
 

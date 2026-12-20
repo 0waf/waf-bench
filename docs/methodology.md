@@ -16,6 +16,13 @@ targets, missing exact version/digest evidence, missing ruleset/dataset
 metadata, or unrun metrics is partial and cannot be imported into
 `0waf-site`.
 
+An optional `native_nginx` object may accompany a complete four-target report
+as a no-WAF performance reference. It is measured with the same disposable
+upstream, client concurrency, BlazeHTTP corpus, synthetic scenarios, and
+pinned worker count (default 8), using the official `nginx:1.30.6` image.
+Because Nginx has no WAF, attack requests are forwarded and measured
+detection is 0%; the baseline never substitutes for any required WAF target.
+
 ## Latest-version resolution and reproducible evidence
 
 Formal runs resolve the latest official artifact for every target and record
@@ -47,6 +54,21 @@ Upstream release versions are not hardcoded in manifests or adapters.
 - The target is configured to forward allowed traffic to the disposable
   upstream; direct baseline/allow/block smoke checks validate that traffic
   reaches the WAF before corpus/performance measurement.
+- All four targets use the same pinned `worker_processes` value
+  (`--nginx-workers`, default 8). The suite records observed worker process
+  counts in report provenance. CPU affinity/cpuset limits alone are not used
+  to control Nginx `worker_processes auto`, because these Nginx/Tengine/
+  OpenResty images count online host CPUs rather than the container cpuset.
+- Benchmark configurations normalize `client_body_buffer_size` to `20m` for
+  0waf, SafeLine CE, aaWAF, ModSecurity, and the native Nginx baseline. Without
+  this normalization, Nginx's default 16 KiB client body buffer causes 64 KiB
+  and larger bodies to spill to temp files, adding a fixed latency that
+  dominates the 64 KiB synthetic scenario and differs across products' package
+  defaults (aaWAF ships a 10 MiB buffer). This is a benchmark profile, not a
+  product default recommendation.
+- Upstream keep-alive pools of 128 connections are used for 0waf, aaWAF,
+  ModSecurity, and native Nginx in the benchmark profile. SafeLine uses its
+  packaged detector/upstream path.
 - All samples are replayed from the same loopback client. Stateful single-IP
   rate limits and persistent IP bans that assume distinct client addresses are
   disabled for aaWAF, and aaWAF's silent-drop `444` block transport is mapped

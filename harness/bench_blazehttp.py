@@ -170,6 +170,7 @@ def render_configs(
     client_header_buffer_size 8k;
     large_client_header_buffers 4 64k;
     client_max_body_size 64m;
+    client_body_buffer_size 20m;
     client_header_timeout 120s;
     client_body_timeout 120s;
     send_timeout 120s;

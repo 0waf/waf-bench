@@ -154,7 +154,13 @@ set.
 Useful options:
 
 - `--concurrency` (default 64), `--runs` (default 1), `--warmup` (default 0),
-  `--timeout` (default 30s), `--nginx-workers` (default 8).
+  `--timeout` (default 30s), `--nginx-workers` (default 8; applied to all four
+  targets and recorded with observed worker process counts in report
+  provenance).
+- Body benchmarks normalize `client_body_buffer_size` to `20m` across targets
+  (and keep upstream keep-alive pools of 128 where target configs are
+  benchmark-controlled), so Nginx's 16 KiB default temp-file path does not
+  dominate 64 KiB/1 MiB measurements.
 - `--use-cache` reuses cached SafeLine compose / aaWAF packages without
   refreshing; do not use it for a latest-version audit.
 - `--raw-dir DIR` keeps raw replay JSON files outside the repository (or under
@@ -166,6 +172,35 @@ The suite writes a complete report only after all four targets pass smoke,
 replay, and memory sampling. If a target fails or resolution evidence is
 missing, it exits non-zero and does not claim a complete report. Generated
 report directories stay git-ignored until reviewed and deliberately added.
+
+## Native Nginx baseline
+
+`scripts/bench-native-nginx.py` runs an unmodified official Nginx image
+through the same BlazeHTTP replay and synthetic GET/POST scenarios:
+
+```sh
+python3 scripts/bench-native-nginx.py \
+  --corpus .data/blazehttp/testcases \
+  --concurrency 64 \
+  --runs 1 \
+  --nginx-workers 8 \
+  --synthetic-concurrency 64 \
+  --synthetic-warmup 2s \
+  --synthetic-duration 10s \
+  --report-dir reports/<run-id>
+```
+
+The default image is `nginx:1.30.6`; override with `--image` or
+`WAF_BENCH_NATIVE_NGINX_IMAGE`. The runner verifies the observed worker count
+with `docker top`, samples RSS with `docker stats`, measures the full
+BlazeHTTP corpus (conservative basis), and records the synthetic scenarios
+`benign_get`, `attack_get`, `body_4k_allow`, `body_64k_allow`, and
+`body_1m_allow`. Because native Nginx has no WAF, the attack GET returns 200
+and detection is measured as 0%. `--report-dir` attaches the measured
+`native_nginx` object to the existing report and regenerates and validates
+`summary.json`, `report.md`, `manifest.json`, and `site-entry.json`; the
+four-target completeness rules are unchanged. Use `--output PATH` alone to
+write the baseline JSON without merging it into a report.
 
 ## Generating and validating a formal report
 
