@@ -63,6 +63,7 @@ jobs:
       - name: Validate CLI entrypoints
         run: |
           python3 scripts/targetctl.py --help >/dev/null
+          python3 scripts/bench-four-targets.py --help >/dev/null
           python3 scripts/validate-report.py --help >/dev/null
           python3 scripts/generate-report.py --help >/dev/null
           python3 tools/validate_report.py --help >/dev/null

@@ -110,11 +110,12 @@ The Go module is `github.com/0waf/waf-bench` and pins the public
 `github.com/0waf/0waf v0.1.0` module. `banstate` imports
 `github.com/0waf/0waf/pkg/ban` and `github.com/0waf/0waf/pkg/banadmin`.
 
-While the 0waf `v0.1.0` tag is not yet published, validate locally with a
-temporary `go.work` outside this repository that uses this checkout and a local
-0waf checkout, plus a version-specific replace in that temporary workspace
-file. See [docs/running.md](docs/running.md). Do not commit `go.work` or
-temporary `replace` directives.
+The repository pins the published `github.com/0waf/0waf v0.1.0` module. For
+local module development you may use a temporary `go.work` outside this
+repository that uses this checkout and a local 0waf checkout, plus a
+version-specific replace in that temporary workspace file. See
+[docs/running.md](docs/running.md). Do not commit `go.work` or temporary
+`replace` directives.
 
 ## Python unit tests
 
@@ -138,6 +139,44 @@ image and run the NGINX measurements. The 0waf image defaults to
 local image) and set `WAF_BENCH_OFFLINE=1` to inspect a local floating image
 without pulling. External rules remain required through `--rules` or
 `WAF_BENCH_RULES`, and no rules are bundled.
+
+## Full four-target live suite
+
+`scripts/bench-four-targets.py` runs the full four-target comparison in one
+pass on a self-hosted Linux amd64 workstation and writes a validated report
+bundle:
+
+```sh
+python3 scripts/bench-four-targets.py \
+  --rules /path/to/rules.json \
+  --rules-source "official rules catalog" \
+  --0waf-image 0waf/0waf:v0.1.0 \
+  --output-dir reports/<run-id>
+```
+
+For each target (sequentially, with the single-target lease) the suite:
+
+- resolves the latest official SafeLine CE, Baota aaWAF, and ModSecurity +
+  OWASP CRS artifacts online (or uses the documented overrides), and resolves
+  0waf from its default image or `--0waf-image` / `WAF_BENCH_0WAF_IMAGE`; pass
+  an exact published tag when a floating tag is not available;
+- starts a disposable loopback/LAN-IP HTTP upstream, starts the target, checks
+  benign forwarding (HTTP 200) and a SQLi block probe (HTTP 403), then runs the
+  full BlazeHTTP corpus through the target with `replay`;
+- automates SafeLine CE site creation through its local console API and writes
+  an aaWAF benchmark vhost on an allocated port so default port 80/443 sites
+  are not bound;
+- samples Docker `MemUsage` for the target WAF container(s) during the replay
+  and records peak RSS in KiB;
+- cleans every target up, then assembles `summary.json`, `report.md`,
+  `manifest.json`, and `site-entry.json` using `write_report_bundle`.
+
+Metrics use the BlazeHTTP full scope with conservative classification (HTTP
+403 = block; unresolved requests count as non-blocks). The report records the
+exact concurrency, runs, warmup, and timeout and validates all four targets
+before writing. It never fabricates missing values; any failed target or
+missing evidence aborts the run. Use `--use-cache` only for an intentional
+offline/review pass. See [docs/running.md](docs/running.md) for all overrides.
 
 ## Live benchmark inputs and hygiene
 

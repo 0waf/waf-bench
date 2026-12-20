@@ -829,6 +829,11 @@ class EnvironmentAndCorpusTests(unittest.TestCase):
             cpuinfo = Path(tmp) / "cpuinfo"
             cpuinfo.write_text("model name : Test CPU 123\n", encoding="utf-8")
             self.assertEqual(read_cpu_model(cpuinfo), "Test CPU 123")
+            cpuinfo.write_text(
+                "processor : 0\nmodel name : Test CPU 456\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(read_cpu_model(cpuinfo), "Test CPU 456")
             meminfo = Path(tmp) / "meminfo"
             meminfo.write_text("MemTotal:       2097152 kB\n", encoding="utf-8")
             self.assertEqual(read_mem_total_kib(meminfo), 2097152)

@@ -88,7 +88,7 @@
     "Resolve every image to its local image ID and registry repo digest, recording each component version.",
     "Read the exact SafeLine version from /app/version in the safeline-mgt image.",
     "Create an external runtime directory with Safeline data/log directories and a 0600 env file for generated secrets.",
-    "Before measurement, configure a protected site in SafeLine so the benchmark proxy port forwards to the disposable upstream server; this site bootstrap is a documented workstation step."
+    "For the four-target suite, start resets the disposable admin password through the local console, creates a wildcard site on the allocated port forwarding to the disposable upstream, and waits for the site port."
   ],
   "cleanup": [
     "Run docker compose down --remove-orphans with the prepared compose/env files.",
@@ -108,12 +108,12 @@
   ],
   "known_limits": [
     "This adapter treats the official public compose file as an input; it does not copy or redistribute SafeLine's GPL compose/source into this Apache-2.0 repository.",
-    "Live site configuration through the SafeLine console/API is required before the proxy is a valid benchmark target; automated site bootstrap is not implemented and has not been measured on a workstation.",
-    "Real Docker deployment and benchmark numbers are pending self-hosted workstation execution; unit tests use mocks and temporary files.",
+    "Live site bootstrap uses the local management console API and resets the disposable admin password; keep it verified against changes to the official compose/console.",
+    "Unit tests use mocks and temporary files; real benchmark numbers must come from an actual Docker run.",
     "Tengine uses host networking in the official compose layout, so port 80/443 conflicts must be resolved by the operator."
   ],
   "todo": [
-    "Execute and verify the official compose deployment on a self-hosted workstation and document SafeLine site bootstrap steps with observed ports.",
-    "Run the four-target benchmark and submit an audited, sanitized report."
+    "Keep the official compose deployment and console site bootstrap compatible with upstream image changes.",
+    "Periodically rerun the four-target benchmark and submit reviewed sanitized reports."
   ]
 }

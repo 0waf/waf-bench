@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import base64
+import http.cookiejar
 import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import string
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Mapping
 
+from ..aes128 import encrypt_cbc_pkcs7
 from ..errors import PerfFailure, PerfSkip
 from . import docker as docker_utils
 from . import http as http_utils
@@ -31,6 +39,8 @@ _VAR_RE = re.compile(
     r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)"
 )
 _IMAGE_LINE_RE = re.compile(r"^\s*image:\s*(.+?)\s*$")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_RESET_PASSWORD_RE = re.compile(r"Initial password\s*[：:]\s*(\S+)")
 _PROBE_SCRIPT = r"""
 for path in /app/version /app/build-metadata.json; do
     if [ -f "$path" ]; then
@@ -40,6 +50,105 @@ for path in /app/version /app/build-metadata.json; do
     fi
 done
 """
+
+
+def parse_reset_password(output: str) -> str | None:
+    """Extract the generated password from ``safeline-mgt resetadmin`` output."""
+
+    cleaned = _ANSI_RE.sub("", output)
+    match = _RESET_PASSWORD_RE.search(cleaned)
+    if match is None:
+        return None
+    value = match.group(1).strip()
+    return value or None
+
+
+def encrypt_login_password(password: str, aes_key: str) -> str:
+    """Build the SafeLine console login password envelope.
+
+    The console sends base64(utf8(hex8) + AES-128-CBC(trim(password))) where
+    hex8 is a random 8-byte IV rendered as 16 ASCII characters and used as the
+    raw UTF-8 IV. This mirrors the browser client and avoids adding a runtime
+    crypto dependency.
+    """
+
+    key_bytes = aes_key.encode("utf-8")
+    if len(key_bytes) != 16:
+        raise PerfFailure(
+            f"SafeLine console AES key must be 16 bytes, got {len(key_bytes)}"
+        )
+    iv_text = secrets.token_hex(8)
+    cipher = encrypt_cbc_pkcs7(
+        key_bytes,
+        iv_text.encode("ascii"),
+        password.strip().encode("utf-8"),
+    )
+    return base64.b64encode(iv_text.encode("ascii") + cipher).decode("ascii")
+
+
+class _ConsoleClient:
+    """Small HTTPS client for the local SafeLine management console."""
+
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.cookies = http.cookiejar.CookieJar()
+        context = ssl._create_unverified_context()  # noqa: SLF001
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=context),
+            urllib.request.HTTPCookieProcessor(self.cookies),
+        )
+
+    def request(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        token: str | None = None,
+        timeout: float = 20.0,
+    ) -> Any:
+        headers = {"Accept": "application/json"}
+        data: bytes | None = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(payload).encode("utf-8")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        request = urllib.request.Request(
+            self.base_url + path,
+            data=data,
+            headers=headers,
+            method=method,
+        )
+        try:
+            with self.opener.open(request, timeout=timeout) as response:
+                body = response.read(2 * 1024 * 1024)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(512).decode("utf-8", errors="replace")
+            raise PerfFailure(
+                f"SafeLine console {method} {path} returned HTTP {exc.code}: "
+                + detail.strip()[-300:]
+            ) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise PerfFailure(
+                f"SafeLine console {method} {path} failed: {exc}"
+            ) from exc
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PerfFailure(
+                f"SafeLine console {method} {path} returned invalid JSON"
+            ) from exc
+        if not isinstance(parsed, dict):
+            return parsed
+        if parsed.get("err") not in (None, "", False):
+            message = str(parsed.get("msg") or parsed.get("err"))[:300]
+            raise PerfFailure(
+                f"SafeLine console {method} {path} error: {message}"
+            )
+        if "data" in parsed:
+            return parsed["data"]
+        return parsed
 
 
 def _parse_probe(text: str) -> dict[str, str]:
@@ -704,15 +813,117 @@ class SafeLineAdapter(BaseAdapter):
                 "SafeLine docker compose up failed"
                 + (f": {detail}" if detail else "")
             )
+        mgt_port = int(
+            (state.get("artifacts") or {}).get("mgt_port") or 9443
+        )
+        site_port_raw = options.extra.get("site_port")
+        upstream_url = str(options.extra.get("upstream_url") or "").strip()
+        if site_port_raw is not None and upstream_url:
+            site_port = int(site_port_raw)
+            self._bootstrap_site(mgt_port, site_port, upstream_url)
+            return {
+                "ports": {
+                    "management": mgt_port,
+                    "target": site_port,
+                },
+                "containers": [],
+            }
         return {
             "ports": {
-                "management": int(
-                    (state.get("artifacts") or {}).get("mgt_port")
-                    or 9443
-                )
+                "management": mgt_port
             },
             "containers": [],
         }
+
+    def _bootstrap_site(
+        self,
+        mgt_port: int,
+        site_port: int,
+        upstream_url: str,
+    ) -> None:
+        """Reset the disposable admin password and create a benchmark site."""
+
+        client = _ConsoleClient(f"https://127.0.0.1:{mgt_port}")
+        deadline = time.time() + 120.0
+        last_error = ""
+        while time.time() < deadline:
+            try:
+                health = client.request("/api/open/health", timeout=5.0)
+                if isinstance(health, dict) and health.get("status") == "ok":
+                    break
+            except PerfFailure as exc:
+                last_error = str(exc)
+            time.sleep(1.0)
+        else:
+            raise PerfFailure(
+                "SafeLine management console did not become healthy: "
+                + (last_error or "timeout")
+            )
+
+        reset = docker_utils.run_docker(
+            ["exec", "safeline-mgt", "resetadmin"],
+            timeout=60,
+        )
+        if reset.returncode != 0:
+            detail = (reset.stderr or reset.stdout).strip()[-400:]
+            raise PerfFailure(
+                "SafeLine resetadmin failed"
+                + (f": {detail}" if detail else "")
+            )
+        password = parse_reset_password(reset.stdout + "\n" + reset.stderr)
+        if not password:
+            raise PerfFailure(
+                "unable to parse the password printed by SafeLine resetadmin"
+            )
+
+        aes_key = client.request("/api/open/system/key")
+        if not isinstance(aes_key, str):
+            raise PerfFailure("SafeLine console returned an invalid AES key")
+        csrf = client.request("/api/open/auth/csrf")
+        if not isinstance(csrf, dict) or not isinstance(csrf.get("csrf_token"), str):
+            raise PerfFailure("SafeLine console returned an invalid CSRF token")
+        login = client.request(
+            "/api/open/auth/login",
+            method="POST",
+            payload={
+                "username": "admin",
+                "password": encrypt_login_password(password, aes_key),
+                "csrf_token": csrf["csrf_token"],
+            },
+        )
+        if not isinstance(login, dict) or not isinstance(login.get("jwt"), str):
+            raise PerfFailure("SafeLine console login returned no token")
+        token = login["jwt"]
+
+        client.request(
+            "/api/open/site",
+            method="POST",
+            payload={
+                "comment": "waf-bench disposable benchmark target",
+                "description": "waf-bench disposable target",
+                "server_names": ["*"],
+                "ports": [str(site_port)],
+                "upstreams": [upstream_url],
+                "email": "",
+                "cert_id": 0,
+                "type": 0,
+                "load_balance": {"balance_type": 1},
+                "health_check": False,
+                "health_check_interval": 10,
+                "health_check_path": "/",
+            },
+            token=token,
+        )
+        port_deadline = time.time() + 60.0
+        while time.time() < port_deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", site_port), timeout=1.0):
+                    return
+            except OSError:
+                time.sleep(0.5)
+        raise PerfFailure(
+            f"SafeLine benchmark site did not start listening on port {site_port}"
+        )
 
     def _stop(
         self,

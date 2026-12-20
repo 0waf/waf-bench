@@ -16,5 +16,6 @@ SHA-256. Upstream versions are never hardcoded in manifests or adapters.
 
 Use `scripts/targetctl.py` for the shared prepare/resolve/start/stop/cleanup/
 status lifecycle. Only one target may be active at a time. Real Docker
-benchmark runs are intentionally left to a self-hosted workstation; see
-`docs/target-adapters.md` and `docs/running.md`.
+benchmark runs are performed on a self-hosted workstation through
+`scripts/bench-four-targets.py`; see `docs/target-adapters.md` and
+`docs/running.md`.

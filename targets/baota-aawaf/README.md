@@ -74,10 +74,12 @@ cache.
 Only one benchmark target may run at a time; the persistent lease rejects
 starting another target until `stop` or `cleanup`.
 
-## Pending live validation
+## Live site bootstrap
 
-The adapter parses the real official package layout (program `.ver` and nested
-image manifests), but actual container startup, config substitution, and
-aaWAF site bootstrap have not been measured on a self-hosted workstation.
-Treat `start` as a lifecycle skeleton to validate before official runs; unit
-tests use tiny temporary archives and mocked Docker calls only.
+`scripts/bench-four-targets.py` passes an allocated `site_port` and a
+disposable `upstream_url` to the adapter. Before starting OpenResty, the
+adapter moves the package's default 80/443 vhost templates aside and writes a
+benchmark vhost on the allocated port forwarding to the disposable upstream.
+MySQL is published only on a loopback port. The official packages are still
+never copied into this repository; unit tests use tiny temporary archives and
+mocked Docker calls only.

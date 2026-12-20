@@ -31,6 +31,7 @@ from .base import (
 
 _HEX_SUFFIX_RE = re.compile(r"([a-f0-9]{64})(?:\.json)?$", re.IGNORECASE)
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_BENCH_VHOST_NAME = "99-waf-bench.conf"
 _MAX_TEXT_MEMBER = 64 * 1024
 _MAX_MANIFEST_MEMBER = 2 * 1024 * 1024
 _MAX_CONFIG_MEMBER = 8 * 1024 * 1024
@@ -399,6 +400,48 @@ def extract_image_archives(path: Path, destination: Path) -> list[dict[str, Any]
     return extracted
 
 
+def configure_benchmark_vhost(
+    program_dir: Path,
+    *,
+    site_port: int,
+    upstream_url: str,
+) -> Path:
+    """Write the benchmark vhost and disable package default 80/443 vhosts."""
+
+    program_dir = Path(program_dir)
+    vhost_dir = program_dir / "nginx" / "conf.d" / "vhost"
+    vhost_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir = program_dir.parent / "vhost-defaults-backup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    for existing in sorted(vhost_dir.glob("*.conf")):
+        if existing.name == _BENCH_VHOST_NAME:
+            continue
+        destination = backup_dir / existing.name
+        if destination.exists():
+            destination.unlink()
+        shutil.move(str(existing), str(destination))
+    normalized_upstream = upstream_url.rstrip("/")
+    vhost = (
+        "server {\n"
+        f"    listen {int(site_port)};\n"
+        "    server_name _;\n"
+        "    location / {\n"
+        f"        proxy_pass {normalized_upstream};\n"
+        "        proxy_http_version 1.1;\n"
+        '        proxy_set_header Connection "";\n'
+        "        proxy_set_header Host $host;\n"
+        "        proxy_set_header X-Real-IP $remote_addr;\n"
+        "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+        "        proxy_read_timeout 120s;\n"
+        "        proxy_send_timeout 120s;\n"
+        "    }\n"
+        "}\n"
+    )
+    destination_vhost = vhost_dir / _BENCH_VHOST_NAME
+    destination_vhost.write_text(vhost, encoding="utf-8")
+    return destination_vhost
+
+
 class AaWafAdapter(BaseAdapter):
     target_id = "baota-aawaf"
     site_target = "aawaf"
@@ -692,6 +735,14 @@ class AaWafAdapter(BaseAdapter):
                 "aaWAF image archive did not expose openresty and mysql repo tags"
             )
         program_dir = Path(artifacts["program_dir"])
+        site_port_raw = options.extra.get("site_port")
+        upstream_url = str(options.extra.get("upstream_url") or "").strip()
+        if site_port_raw is not None and upstream_url:
+            configure_benchmark_vhost(
+                program_dir,
+                site_port=int(site_port_raw),
+                upstream_url=upstream_url,
+            )
         mysql_port = int(
             options.extra.get("mysql_port")
             or env_value(options, "WAF_BENCH_AAWAF_MYSQL_PORT")
@@ -785,7 +836,7 @@ class AaWafAdapter(BaseAdapter):
         return {
             "containers": containers,
             "ports": {
-                "http": 80,
+                "http": int(site_port_raw) if site_port_raw is not None else 80,
                 "https": 443,
                 "management": 8379,
                 "mysql": mysql_port,

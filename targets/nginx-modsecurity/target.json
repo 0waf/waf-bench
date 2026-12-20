@@ -80,13 +80,12 @@
   ],
   "known_limits": [
     "The official nginx tag is a rolling tag; the adapter resolves the current image and records its exact digest/versions, but a report is reproducible only from that recorded digest.",
-    "Live Docker startup and real benchmark runs are pending self-hosted workstation execution.",
+    "Live Docker startup and BlazeHTTP measurement are driven by scripts/bench-four-targets.py; unit tests are mock-only.",
     "Rules bundled in the image are not copied into this repository and no separate CRS rule hash is computed by the adapter.",
-    "Real benchmark numbers are not present in this repository stage."
+    "Real benchmark numbers must come from an actual full-corpus run."
   ],
   "todo": [
-    "Run a live nginx-modsecurity container with the disposable upstream and verify required environment settings on a workstation.",
     "Optionally add a deterministic CRS rules tree hash to the probe output.",
-    "Produce an audited, sanitized four-target report."
+    "Periodically rerun the four-target benchmark and submit reviewed sanitized reports."
   ]
 }

@@ -55,10 +55,11 @@ python3 scripts/targetctl.py status 0waf
 ```
 
 `targetctl start 0waf` starts NGINX from the prepared image when a ready Pack
-is supplied with `--pack PATH`. Full BlazeHTTP and performance measurements
-are driven by `scripts/bench-blazehttp.py` and `scripts/bench-performance.py`,
-which build a temporary Pack, configure NGINX, run the measurement, verify
-cleanup, and remove their temporary workspace.
+is supplied with `--pack PATH`. The full four-target BlazeHTTP suite
+(`scripts/bench-four-targets.py`) builds a temporary Pack from external rules
+and reuses this start path; the specialized 0waf scripts
+`scripts/bench-blazehttp.py` and `scripts/bench-performance.py` remain
+available for deeper single-target runs.
 
 Only one benchmark target may be active at a time. Starting another target
 while the 0waf lease is active is rejected.
@@ -73,6 +74,5 @@ while the 0waf lease is active is rejected.
 - Live measurements require Docker, Go, `/proc`, the 0waf image, external
   rules, and (for BlazeHTTP) an external corpus. Unit tests use mocks and
   temporary files only.
-- Real four-target benchmark numbers are intentionally not present in this
-  repository stage; they must be produced on a self-hosted workstation and
-  submitted as audited, sanitized reports.
+- Formal four-target reports are produced by real runs of
+  `scripts/bench-four-targets.py` and committed only after review.

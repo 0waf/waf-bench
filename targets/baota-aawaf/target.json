@@ -79,7 +79,7 @@
     "Parse each nested image tar manifest.json, verify the config blob digest, and record image IDs and repo tags.",
     "Safely extract the cloudwaf program tree and nested image tars into an external runtime workspace (reject path traversal and symlinks escaping the target).",
     "Create MySQL and OpenResty runtime directories outside the repository for the live start step.",
-    "Before measurement, configure an aaWAF protected site/upstream through the console/API; automated site bootstrap is a documented workstation step."
+    "For the four-target suite, start moves the default 80/443 vhost templates aside and writes a benchmark vhost on the allocated port forwarding to the disposable upstream before starting OpenResty."
   ],
   "cleanup": [
     "Stop and remove the adapters' OpenResty and MySQL containers.",
@@ -100,13 +100,12 @@
   ],
   "known_limits": [
     "The two official package downloads total hundreds of megabytes; unit tests build tiny temporary archives and never access the network.",
-    "Live deployment has not yet been validated end-to-end on a workstation; container paths, site configuration, and console bootstrap remain to be verified against the official package.",
+    "Live deployment uses the official package layout, container startup, and a generated benchmark vhost; keep the bootstrap compatible with upstream package changes.",
     "Host-network ports 80/443/8379 may conflict with other services.",
-    "Real benchmark numbers are not present in this repository stage."
+    "Real benchmark numbers must come from an actual full-corpus run."
   ],
   "todo": [
-    "Validate the extracted archive layout and container start/stop workflow on a self-hosted workstation.",
-    "Document and verify aaWAF site bootstrap and benchmark routing.",
-    "Produce an audited, sanitized four-target report."
+    "Keep the archive layout, container start/stop workflow, and benchmark vhost bootstrap compatible with official package updates.",
+    "Periodically rerun the four-target benchmark and submit reviewed sanitized reports."
   ]
 }

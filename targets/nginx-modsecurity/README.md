@@ -54,12 +54,14 @@ For submission, keep raw replay/performance results and feed them to
 `tools/generate_report.py`; never hand-enter or fabricate numbers for a
 complete report.
 
-## Host requirements and pending work
+## Host requirements and live usage
 
 - Linux amd64 with Docker and outbound registry access (unless using an
   offline pinned image).
 - Host network ports for target/SSL and a loopback upstream server passed via
   `BACKEND`.
-- Live container startup, response correctness, and benchmark numbers remain
-  pending validation on a self-hosted workstation. Unit tests use mocked
-  Docker/probe output and never require Docker or network.
+- Live startup and measurement are driven by `scripts/bench-four-targets.py`:
+  the suite allocates target/SSL/upstream ports, starts the host-network
+  container, verifies allow/block smoke requests, and runs the BlazeHTTP
+  replay. Unit tests use mocked Docker/probe output and never require Docker
+  or network.

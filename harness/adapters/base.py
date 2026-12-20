@@ -529,9 +529,90 @@ class BaseAdapter(ABC):
         runtime_dir = Path(state.get("runtime_dir") or self.runtime_dir(options))
         removed = False
         if runtime_dir.exists():
-            shutil.rmtree(runtime_dir)
+            self._remove_runtime_tree(runtime_dir, state)
             removed = True
         return {"runtime_removed": removed}
+
+    def _cleanup_image_refs(self, state: dict[str, Any]) -> list[str]:
+        resolution = state.get("resolution")
+        if not isinstance(resolution, dict):
+            return []
+        refs: list[str] = []
+        image = resolution.get("image")
+        if isinstance(image, dict) and isinstance(image.get("ref"), str):
+            refs.append(image["ref"])
+        images = resolution.get("images")
+        if isinstance(images, list):
+            for item in images:
+                if not isinstance(item, dict):
+                    continue
+                ref = item.get("ref")
+                if isinstance(ref, str) and ref.strip():
+                    refs.append(ref)
+                    continue
+                tags = item.get("repo_tags")
+                if isinstance(tags, list):
+                    for tag in tags:
+                        if isinstance(tag, str) and tag.strip():
+                            refs.append(tag)
+                            break
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for ref in refs:
+            if ref not in seen:
+                seen.add(ref)
+                ordered.append(ref)
+        return ordered
+
+    def _remove_runtime_tree(
+        self,
+        runtime_dir: Path,
+        state: dict[str, Any],
+    ) -> None:
+        try:
+            shutil.rmtree(runtime_dir)
+            return
+        except PermissionError:
+            pass
+        # MySQL/PostgreSQL inside target containers can create files owned by
+        # container UIDs (for example MySQL uid 999). Remove those files from
+        # a disposable root container using an already-pulled target image,
+        # then remove the now-empty host-side directory tree.
+        for image_ref in self._cleanup_image_refs(state):
+            try:
+                result = docker_utils.run_docker(
+                    [
+                        "run",
+                        "--rm",
+                        "--user",
+                        "0:0",
+                        "--entrypoint",
+                        "/bin/sh",
+                        "-v",
+                        f"{runtime_dir}:/cleanup:rw",
+                        image_ref,
+                        "-c",
+                        "rm -rf /cleanup/* /cleanup/.[!.]* /cleanup/..?* "
+                        "2>/dev/null || true",
+                    ],
+                    timeout=120,
+                )
+            except PerfFailure:
+                continue
+            if result.returncode != 0:
+                continue
+            try:
+                shutil.rmtree(runtime_dir)
+                return
+            except PermissionError:
+                continue
+        if runtime_dir.exists():
+            try:
+                shutil.rmtree(runtime_dir)
+            except OSError as exc:
+                raise PerfFailure(
+                    f"cannot remove target runtime directory {runtime_dir.name}: {exc}"
+                ) from exc
 
     def cleanup(self, options: ResolveOptions) -> dict[str, Any]:
         state_dir = self.state_dir(options)

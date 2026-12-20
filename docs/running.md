@@ -98,10 +98,9 @@ python3 scripts/targetctl.py cleanup 0waf
 ```
 
 The same commands work for `safeline`, `baota-aawaf`, and
-`nginx-modsecurity`. Only one target can be active at a time. Before measuring
-SafeLine or aaWAF, configure a protected site to forward to the disposable
-upstream; those console/API bootstrap steps are documented pending live
-validation rather than automated.
+`nginx-modsecurity`. Only one target can be active at a time. The four-target
+suite automates the benchmark site bootstrap for SafeLine and aaWAF; see
+[Full four-target live suite](#full-four-target-live-suite) below.
 
 ## Full 0waf measurements
 
@@ -120,8 +119,53 @@ python3 scripts/bench-blazehttp.py \
 
 These existing scripts build a temporary Pack inside the 0waf image, run the
 measurement, verify cleanup, and keep selected raw artifacts outside the
-repository. Equivalent live runs for the other three targets still require
-workstation execution and raw-result assembly.
+repository. `scripts/bench-four-targets.py` below runs the full four-target
+comparison and assembles the unified report.
+
+## Full four-target live suite
+
+```sh
+bash scripts/fetch-blazehttp-corpus.sh
+
+python3 scripts/bench-four-targets.py \
+  --corpus .data/blazehttp/testcases \
+  --rules /path/outside/repo/rules.json \
+  --rules-source "official rules catalog" \
+  --0waf-image 0waf/0waf:v0.1.0 \
+  --output-dir reports/<run-id>
+```
+
+The suite resolves SafeLine CE, ModSecurity, and aaWAF from their official
+latest sources online (or uses the same environment overrides as
+`targetctl.py`) and resolves 0waf from `WAF_BENCH_0WAF_IMAGE` /
+`--0waf-image` or its default image. Pin the published 0waf tag when the
+floating `0waf/0waf:latest` tag does not exist in the registry.
+
+For each target it allocates free ports, starts a disposable upstream, starts
+the target, runs allow/block smoke checks, replays the full BlazeHTTP corpus
+with `replay`, samples target container memory with `docker stats`, and
+cleans up. SafeLine CE site bootstrap uses the local console API; aaWAF writes
+a benchmark vhost on the allocated port and moves the package's default 80/443
+vhosts aside. SafeLine and aaWAF receive a non-loopback host IPv4 upstream
+because SafeLine rejects loopback upstream addresses. The SafeLine compose
+subnet is selected automatically unless `WAF_BENCH_SAFELINE_SUBNET_PREFIX` is
+set.
+
+Useful options:
+
+- `--concurrency` (default 64), `--runs` (default 1), `--warmup` (default 0),
+  `--timeout` (default 30s), `--nginx-workers` (default 8).
+- `--use-cache` reuses cached SafeLine compose / aaWAF packages without
+  refreshing; do not use it for a latest-version audit.
+- `--raw-dir DIR` keeps raw replay JSON files outside the repository (or under
+  `.data/`) for review.
+- `--output-dir DIR` and `--report-path REL` control the bundle location and
+  the `reportPath` embedded in `site-entry.json`.
+
+The suite writes a complete report only after all four targets pass smoke,
+replay, and memory sampling. If a target fails or resolution evidence is
+missing, it exits non-zero and does not claim a complete report. Generated
+report directories stay git-ignored until reviewed and deliberately added.
 
 ## Generating and validating a formal report
 
@@ -174,12 +218,11 @@ Partial reports exit non-zero in default strict mode and cannot emit a site
 entry. After review, place the report under `reports/<run-id>/` (only that
 directory is curated; generated report directories are ignored by default).
 
-## What is still pending
+## Review and pending work
 
-This repository stage does not run live Docker comparisons or commit benchmark
-numbers. Real four-target runs, SafeLine/aaWAF site bootstrap, live container
-validation for aaWAF/ModSecurity, and audited report submission remain for a
-self-hosted workstation.
+`scripts/bench-four-targets.py` executes one real four-target pass; benchmark
+numbers are committed only after review of a generated bundle. Continued
+periodic reruns and any future report automation remain operational work.
 
 CI (`.github/workflows/ci.yml`) runs only hermetic Go/Python unit tests, CLI
 entrypoint checks, schema validation, and the public-boundary link scan. It

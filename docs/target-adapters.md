@@ -84,8 +84,13 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
 - Host requirements: Linux amd64, Docker Engine + Compose v2, host network for
   Tengine (default 80/443), management console port 9443 (`MGT_PORT`),
   bridge subnet `172.22.222.0/24`, disk for seven component images.
-- Live site bootstrap (protected site routing to the benchmark upstream)
-  remains a documented workstation step and is not automated in this stage.
+- Live site bootstrap: when the four-target suite passes `site_port` and
+  `upstream_url`, the adapter runs compose, waits for the local management
+  console, resets the disposable admin password via `safeline-mgt resetadmin`,
+  logs in through the console API, creates a wildcard protected site on the
+  allocated port forwarding to the disposable upstream, and waits for the site
+  port. The suite selects an unused private `/24` for the compose bridge
+  unless `WAF_BENCH_SAFELINE_SUBNET_PREFIX` is set.
 
 ## 宝塔 aaWAF
 
@@ -119,8 +124,10 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
 - Host requirements: Linux amd64, Docker, host-network ports 80/443, management
   console 8379, roughly 1.5 GiB cache/extracted space plus loaded images,
   at least 2 GiB RAM.
-- Live site bootstrap/config substitution remains pending workstation
-  validation.
+- Live site bootstrap: when the four-target suite passes `site_port` and
+  `upstream_url`, the adapter moves the package's default 80/443 vhost
+  templates aside and writes a benchmark vhost on the allocated port
+  forwarding to the disposable upstream before starting OpenResty.
 
 ## ModSecurity + OWASP CRS
 
@@ -145,8 +152,8 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
 - Host requirements: Linux amd64, Docker, host-network ports (allocated free
   loopback ports by default or explicit flags), disposable upstream listener on
   the configured `BACKEND`.
-- Live container startup and benchmark runs remain pending workstation
-  validation.
+- Live container startup and benchmark measurement are exercised by
+  `scripts/bench-four-targets.py`.
 
 ## Environment overrides summary
 

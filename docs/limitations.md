@@ -2,17 +2,17 @@
 
 ## Benchmark execution
 
-- No live four-target measurement has been executed as part of this stage and
-  no real benchmark numbers are committed.
 - Real Docker comparison runs, performance measurements, and BlazeHTTP
   full-corpus measurements must be executed on a self-hosted workstation with
   network access, Docker, Go, external rules, and an external BlazeHTTP corpus.
-- SafeLine and aaWAF require site/upstream configuration through their
-  consoles/APIs before the proxy is a valid benchmark target; that bootstrap
-  step is documented as pending workstation work.
-- The aaWAF container start path and ModSecurity host-network configuration
-  have not been validated end-to-end against live Docker in this stage. Treat
-  their `start` paths as lifecycle skeletons until verified on a workstation.
+  Unit tests and CI never fabricate benchmark numbers.
+- `scripts/bench-four-targets.py` automates the four-target live run, including
+  SafeLine console site bootstrap, aaWAF benchmark vhost generation, allow/block
+  smoke checks, RSS sampling, cleanup, and report validation. Report bundles
+  still require operator review before publication.
+- SafeLine's official compose layout uses host networking and rejects loopback
+  upstream addresses; the suite therefore uses a non-loopback host IPv4 for
+  SafeLine/aaWAF upstreams and selects an unused private compose subnet.
 
 ## Version evidence
 
@@ -59,6 +59,6 @@
 
 ## Go tooling
 
-- The `github.com/0waf/0waf v0.1.0` module tag is not published yet; local
-  validation requires a temporary `go.work` outside the repository with a
-  version-specific local replace.
+- The repository pins the published `github.com/0waf/0waf v0.1.0` module. For
+  local module development, use a temporary `go.work` outside the repository
+  with a version-specific local replace if needed.

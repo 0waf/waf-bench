@@ -61,11 +61,14 @@ Only one benchmark target may be active at a time; a persistent lease in the
 ignored run-state directory rejects starting another target until `stop` or
 `cleanup`.
 
-## Pending live validation
+## Live site bootstrap
 
-Real Docker deployment and SafeLine site bootstrap (creating the protected
-site and routing a benchmark port to the disposable upstream) are pending
-execution on a self-hosted workstation. This repository stage provides the
-configuration, resolution, lifecycle skeleton, and mock-only unit tests.
-Do not commit SafeLine images, downloaded compose content, rules, or generated
+`scripts/bench-four-targets.py` passes an allocated `site_port` and a
+disposable `upstream_url` to the adapter. The adapter starts the official
+compose stack, waits for the local management console, resets the disposable
+administrator password with `safeline-mgt resetadmin`, logs in through the
+console API, creates a wildcard protected site on the allocated port, and
+waits for that port before measuring. It selects an unused private `/24` for
+the compose bridge unless `WAF_BENCH_SAFELINE_SUBNET_PREFIX` is set. Do not
+commit SafeLine images, downloaded compose content, rules, or generated
 secrets.

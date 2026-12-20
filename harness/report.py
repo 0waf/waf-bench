@@ -77,14 +77,22 @@ def read_cpu_model(path: Path = Path("/proc/cpuinfo")) -> str | None:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
+    preferred: list[str] = []
+    fallback: list[str] = []
     for line in text.splitlines():
         if ":" not in line:
             continue
         key, value = line.split(":", 1)
-        if key.strip().lower() in {"model name", "hardware", "processor"}:
-            candidate = value.strip()
-            if candidate and candidate.lower() not in {"unknown", "none"}:
-                return candidate
+        normalized_key = key.strip().lower()
+        candidate = value.strip()
+        if not candidate or candidate.lower() in {"unknown", "none"}:
+            continue
+        if normalized_key in {"model name", "hardware"}:
+            preferred.append(candidate)
+        elif normalized_key == "processor" and not candidate.isdigit():
+            fallback.append(candidate)
+    for candidate in (*preferred, *fallback):
+        return candidate
     candidate = platform.processor().strip()
     return candidate or None
 
