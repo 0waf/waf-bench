@@ -1,0 +1,1126 @@
+"""Mock-only tests for the four target adapters and lifecycle contract."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from harness import REPO_ROOT
+from harness.adapters import (
+    SITE_TARGET_ORDER,
+    TARGET_ORDER,
+    TARGET_TO_SITE,
+    ResolveOptions,
+    TargetBusyError,
+    docker as docker_utils,
+    get_adapter,
+    http as http_utils,
+    list_targets,
+)
+from harness.adapters.aawaf import (
+    AaWafAdapter,
+    extract_program_archive,
+    inspect_image_archive,
+)
+from harness.adapters.base import (
+    TargetRunLock,
+    ensure_workspace_path,
+    load_manifest,
+)
+from harness.adapters.modsecurity import (
+    ModSecurityAdapter,
+    parse_probe_output,
+)
+from harness.adapters.safeline import (
+    SafeLineAdapter,
+    expand_compose_variables,
+    extract_compose_images,
+)
+from harness.adapters.zero_waf import ZeroWafAdapter
+from harness.errors import PerfFailure, PerfSkip, UsageError
+
+SHA_1 = "sha256:" + "1" * 64
+SHA_2 = "sha256:" + "2" * 64
+SHA_3 = "sha256:" + "3" * 64
+SHA_4 = "sha256:" + "4" * 64
+
+
+def completed(returncode: int = 0, stdout: str = "", stderr: str = ""):
+    return subprocess.CompletedProcess(["docker"], returncode, stdout, stderr)
+
+
+def fake_image(
+    ref: str,
+    *,
+    image_id: str = SHA_1,
+    digest: str | None = SHA_2,
+    labels: dict[str, str] | None = None,
+    env: tuple[str, ...] = (),
+) -> docker_utils.DockerImage:
+    return docker_utils.DockerImage(
+        ref=ref,
+        image_id=image_id,
+        digest=digest,
+        repo_digests=(f"{ref.split(':')[0]}@{digest}",) if digest else (),
+        repo_tags=(ref,),
+        labels=dict(labels or {}),
+        env=env,
+        architecture="amd64",
+        os="linux",
+        created="2026-01-01T00:00:00Z",
+    )
+
+
+def options_for(tmp: Path, **overrides: object) -> ResolveOptions:
+    data: dict[str, object] = {
+        "env": {},
+        "cache_dir": tmp / "cache",
+        "state_dir": tmp / "state",
+        "runtime_dir": tmp / "runtime",
+    }
+    data.update(overrides)
+    return ResolveOptions(**data)
+
+
+def add_tar_file(
+    archive: tarfile.TarFile,
+    name: str,
+    data: bytes,
+) -> None:
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o644
+    archive.addfile(info, io.BytesIO(data))
+
+
+def make_image_tar(repo_tag: str, config_bytes: bytes) -> bytes:
+    config_sha = hashlib.sha256(config_bytes).hexdigest()
+    manifest = [
+        {
+            "Config": f"blobs/sha256/{config_sha}",
+            "RepoTags": [repo_tag],
+            "Layers": [],
+        }
+    ]
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        add_tar_file(
+            archive,
+            "manifest.json",
+            json.dumps(manifest).encode("utf-8"),
+        )
+        add_tar_file(
+            archive,
+            f"blobs/sha256/{config_sha}",
+            config_bytes,
+        )
+    return buffer.getvalue()
+
+
+def make_gzip_tar(path: Path, members: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in members.items():
+            add_tar_file(archive, name, data)
+
+
+def make_aawaf_packages(tmp: Path) -> tuple[Path, Path]:
+    program = tmp / "cloudwaf-latest.tar.gz"
+    make_gzip_tar(
+        program,
+        {
+            "console/.ver": b"7.9-test\n",
+            "nginx/conf.d/waf/version": b"5.4-test\n",
+            "nginx/conf.d/waf/config/config.json": b"{}\n",
+            "mysql/conf/conf.d/my.cnf": b"[mysqld]\n",
+        },
+    )
+    openresty_config = json.dumps(
+        {
+            "architecture": "amd64",
+            "os": "linux",
+            "created": "2026-01-01T00:00:00Z",
+            "config": {
+                "Labels": {"org.opencontainers.image.version": "1.2.3-test"}
+            },
+        }
+    ).encode("utf-8")
+    mysql_config = json.dumps(
+        {
+            "architecture": "amd64",
+            "os": "linux",
+            "created": "2026-01-01T00:00:00Z",
+            "config": {},
+        }
+    ).encode("utf-8")
+    images = tmp / "btwaf_mysql_openresty-latest.tar.gz"
+    make_gzip_tar(
+        images,
+        {
+            "btwaf-openresty:latest.tar": make_image_tar(
+                "btwaf-openresty:latest", openresty_config
+            ),
+            "btwaf-mysql:latest.tar": make_image_tar(
+                "btwaf-mysql:latest", mysql_config
+            ),
+        },
+    )
+    return program, images
+
+
+class ManifestTests(unittest.TestCase):
+    def test_four_target_manifests_and_site_mapping(self) -> None:
+        self.assertEqual(
+            TARGET_ORDER,
+            ("0waf", "safeline", "baota-aawaf", "nginx-modsecurity"),
+        )
+        self.assertEqual(
+            SITE_TARGET_ORDER,
+            ("0waf", "safeline", "aawaf", "modsecurity"),
+        )
+        self.assertEqual(
+            TARGET_TO_SITE,
+            {
+                "0waf": "0waf",
+                "safeline": "safeline",
+                "baota-aawaf": "aawaf",
+                "nginx-modsecurity": "modsecurity",
+            },
+        )
+        items = list_targets()
+        self.assertEqual([item["name"] for item in items], list(TARGET_ORDER))
+        for target_id in TARGET_ORDER:
+            manifest = load_manifest(target_id)
+            self.assertEqual(manifest["name"], target_id)
+            self.assertEqual(manifest["site_target"], TARGET_TO_SITE[target_id])
+            self.assertTrue(manifest["product"])
+            self.assertTrue((REPO_ROOT / "targets" / target_id / "README.md").is_file())
+            self.assertEqual(get_adapter(target_id).target_id, target_id)
+        self.assertEqual(get_adapter("0waf").site_target, "0waf")
+        self.assertEqual(get_adapter("nginx-modsecurity").site_target, "modsecurity")
+        with self.assertRaises(UsageError):
+            get_adapter("unknown-target")
+
+    def test_manifests_default_to_latest_and_do_not_hardcode_upstream_versions(self) -> None:
+        zero = load_manifest("0waf")
+        self.assertEqual(zero["version_resolution"]["default_ref"], "0waf/0waf:latest")
+        self.assertTrue(zero["version_resolution"]["latest"])
+        self.assertEqual(zero["image"]["override_env"], "WAF_BENCH_0WAF_IMAGE")
+
+        safeline = load_manifest("safeline")
+        self.assertEqual(
+            safeline["version_resolution"]["compose_url"],
+            "https://waf-ce.chaitin.cn/release/latest/compose.yaml",
+        )
+        self.assertEqual(safeline["version_resolution"]["defaults"]["image_tag"], "latest")
+
+        aawaf = load_manifest("baota-aawaf")
+        self.assertEqual(
+            aawaf["version_resolution"]["defaults"]["cloudwaf_url"],
+            "https://download.bt.cn/cloudwaf/package/cloudwaf-latest.tar.gz",
+        )
+        self.assertEqual(
+            aawaf["version_resolution"]["defaults"]["images_url"],
+            "https://download.bt.cn/cloudwaf/package/btwaf_mysql_openresty-latest.tar.gz",
+        )
+
+        modsec = load_manifest("nginx-modsecurity")
+        self.assertEqual(
+            modsec["version_resolution"]["default_ref"],
+            "owasp/modsecurity-crs:nginx",
+        )
+        self.assertTrue(modsec["version_resolution"]["rolling"])
+
+        banned = (
+            "9.4." + "7",
+            "4.25." + "2",
+            "p" + "7." + "8",
+            "v" + "7." + "8",
+            "7." + "8",
+        )
+        for path in [
+            *(REPO_ROOT / "targets").rglob("target.json"),
+            *(REPO_ROOT / "harness" / "adapters").glob("*.py"),
+        ]:
+            text = path.read_text(encoding="utf-8").lower()
+            for literal in banned:
+                self.assertNotIn(literal, text, f"{literal} hardcoded in {path}")
+
+
+class ZeroWafAdapterTests(unittest.TestCase):
+    def test_resolve_latest_image_probe_rules_and_digest_fallback(self) -> None:
+        calls: list[tuple[object, ...]] = []
+
+        def ensure(ref, *, pull=True, refresh=False, offline=False):
+            calls.append((ref, pull, refresh, offline))
+            return fake_image(
+                ref,
+                image_id=SHA_1,
+                digest=None,
+                env=("NGINX_VERSION=1.2.3-test",),
+            )
+
+        probe_output = "\n".join(
+            [
+                "BEGIN /app/version",
+                "0.1.0-test",
+                "END /app/version",
+                "BEGIN /usr/share/libwaf/contract.json",
+                json.dumps(
+                    {
+                        "0waf_version": "0.1.0-test",
+                        "libwaf_version": "0.2.0-test",
+                        "nginx_version": "1.2.3-test",
+                    }
+                ),
+                "END /usr/share/libwaf/contract.json",
+                "NGINX_BEGIN",
+                "nginx version: nginx/1.2.3-test",
+                "NGINX_END",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            rules = tmp_path / "rules.json"
+            rules.write_text(
+                json.dumps(
+                    {
+                        "ruleset_version": "rules-1",
+                        "rules": [{"id": "test.rule"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            opts = options_for(
+                tmp_path,
+                rules_path=rules,
+                rules_source="unit-test-rules",
+            )
+            with mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(
+                docker_utils, "probe_image", return_value=probe_output
+            ):
+                resolution = ZeroWafAdapter().resolve(opts)
+            rules_sha = hashlib.sha256(rules.read_bytes()).hexdigest()
+        self.assertEqual(calls, [("0waf/0waf:latest", True, True, False)])
+        self.assertEqual(resolution["version"], "0.1.0-test")
+        self.assertEqual(resolution["digest"], SHA_1)
+        self.assertEqual(resolution["digest_kind"], "image_id")
+        self.assertEqual(resolution["resident"]["version"], "1.2.3-test")
+        self.assertEqual(resolution["resident"]["libwaf_version"], "0.2.0-test")
+        self.assertEqual(resolution["rules"]["source"], "unit-test-rules")
+        self.assertEqual(resolution["rules"]["version"], "rules-1")
+        self.assertEqual(resolution["rules"]["count"], 1)
+        self.assertEqual(
+            resolution["rules"]["sha256"],
+            rules_sha,
+        )
+        self.assertEqual(resolution["missing_evidence"], [])
+
+    def test_resolve_pinned_override_offline_and_missing_version(self) -> None:
+        calls: list[tuple[object, ...]] = []
+
+        def ensure(ref, *, pull=True, refresh=False, offline=False):
+            calls.append((ref, pull, refresh, offline))
+            return fake_image(ref, image_id=SHA_1, digest=None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            opts = options_for(
+                tmp_path,
+                env={"WAF_BENCH_0WAF_IMAGE": "0waf/0waf:9.9.9-test"},
+                offline=True,
+            )
+            with mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(docker_utils, "probe_image", return_value=""):
+                pinned = ZeroWafAdapter().resolve(opts)
+            self.assertEqual(calls[-1], ("0waf/0waf:9.9.9-test", True, False, True))
+            self.assertEqual(pinned["version"], "9.9.9-test")
+            self.assertTrue(
+                any("rules" in item for item in pinned["missing_evidence"])
+            )
+            self.assertIn("tag:9.9.9-test", pinned["version_evidence"])
+
+            floating_opts = options_for(
+                tmp_path,
+                env={},
+                offline=False,
+            )
+            with mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(docker_utils, "probe_image", return_value=""):
+                floating = ZeroWafAdapter().resolve(floating_opts)
+            self.assertIsNone(floating["version"])
+            self.assertIn("version", floating["missing_evidence"])
+            self.assertEqual(floating["digest"], SHA_1)
+            self.assertEqual(floating["digest_kind"], "image_id")
+
+    def test_rules_without_version_use_content_addressed_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            rules = tmp_path / "rules.json"
+            rules.write_text('{"rules": [{"id": "a"}]}', encoding="utf-8")
+            opts = options_for(tmp_path, rules_path=rules)
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                return_value=fake_image(
+                    "0waf/0waf:latest", labels={"org.opencontainers.image.version": "0.1.0-test"}
+                ),
+            ), mock.patch.object(docker_utils, "probe_image", return_value=""):
+                resolution = ZeroWafAdapter().resolve(opts)
+            digest = hashlib.sha256(rules.read_bytes()).hexdigest()
+            self.assertEqual(resolution["rules"]["version"], f"sha256:{digest}")
+            self.assertTrue(resolution["rules"]["content_addressed_version"])
+
+    def test_lifecycle_start_lock_stop_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pack = tmp_path / "site.pack"
+            pack.write_bytes(b"test-pack")
+            opts = options_for(tmp_path, pack_path=pack)
+            ensure = mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                return_value=fake_image(
+                    "0waf/0waf:latest",
+                    labels={"org.opencontainers.image.version": "0.1.0-test"},
+                ),
+            )
+            probe = mock.patch.object(
+                docker_utils,
+                "probe_image",
+                return_value="NGINX_BEGIN\nnginx version: nginx/1.2.3-test\nNGINX_END\n",
+            )
+            run_docker = mock.patch.object(
+                docker_utils,
+                "run_docker",
+                return_value=completed(0, "container-id\n"),
+            )
+            running = mock.patch.object(
+                docker_utils, "container_running", return_value=True
+            )
+            with ensure, probe, run_docker as run_mock, running:
+                adapter = ZeroWafAdapter()
+                adapter.prepare(opts)
+                with self.assertRaises(PerfFailure) as raised:
+                    adapter.start(options_for(tmp_path, pack_path=None))
+                self.assertIn("--pack", str(raised.exception))
+
+                started = adapter.start(
+                    options_for(tmp_path, pack_path=pack)
+                )
+                self.assertEqual(started["state"], "running")
+                self.assertEqual(len(started["runtime"]["containers"]), 1)
+                with self.assertRaises(TargetBusyError):
+                    ModSecurityAdapter().start(options_for(tmp_path))
+                status = adapter.status(opts, check_runtime=False)
+                self.assertTrue(status["is_active"])
+                stopped = adapter.stop(opts)
+                self.assertEqual(stopped["state"], "stopped")
+                target_lock = TargetRunLock(opts.state_dir)
+                self.assertIsNone(target_lock.read_owner())
+                cleaned = adapter.cleanup(opts)
+                self.assertEqual(cleaned["state"], "cleaned")
+                self.assertFalse(opts.runtime_dir.exists())
+                self.assertGreaterEqual(run_mock.call_count, 2)
+
+
+class SafeLineAdapterTests(unittest.TestCase):
+    COMPOSE = """\
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?POSTGRES_IMAGE required}
+  mgt:
+    image: ${IMAGE_PREFIX}/safeline-mgt${REGION}${ARCH_SUFFIX}${RELEASE}:${IMAGE_TAG:?image tag required}
+  detect:
+    image: ${IMAGE_PREFIX}/safeline-detector${REGION}${ARCH_SUFFIX}${RELEASE}:${IMAGE_TAG}
+"""
+
+    def _probe(self, ref: str, script: str, **kwargs: object) -> str:
+        if "safeline-mgt" in ref:
+            return "\n".join(
+                [
+                    "BEGIN /app/version",
+                    "v1.2.3-test",
+                    "END /app/version",
+                    "BEGIN /app/build-metadata.json",
+                    json.dumps(
+                        {
+                            "version": "v1.2.3-test",
+                            "commit": "deadbeef",
+                            "built_at": "2026-01-01T00:00:00Z",
+                        }
+                    ),
+                    "END /app/build-metadata.json",
+                ]
+            )
+        return ""
+
+    def test_expand_compose_variables_and_parse_images(self) -> None:
+        images = extract_compose_images(self.COMPOSE)
+        self.assertEqual(len(images), 3)
+        variables = {
+            "IMAGE_PREFIX": "chaitin",
+            "IMAGE_TAG": "latest",
+            "POSTGRES_IMAGE": "chaitin/safeline-postgres:15.18",
+            "REGION": "",
+            "ARCH_SUFFIX": "",
+            "RELEASE": "",
+        }
+        self.assertEqual(
+            expand_compose_variables(images[0], variables),
+            "chaitin/safeline-postgres:15.18",
+        )
+        self.assertEqual(
+            expand_compose_variables(images[1], variables),
+            "chaitin/safeline-mgt:latest",
+        )
+        with self.assertRaises(PerfFailure):
+            expand_compose_variables(
+                "${UNKNOWN_REQUIRED:?must be set}", variables
+            )
+        self.assertEqual(
+            expand_compose_variables("${OPTIONAL:-fallback}", variables),
+            "fallback",
+        )
+
+    def test_resolve_records_all_images_versions_digests_and_compose_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            compose = tmp_path / "compose.yaml"
+            compose.write_text(self.COMPOSE, encoding="utf-8")
+            calls: list[tuple[str, bool, bool]] = []
+            digests = {
+                "mgt": SHA_1,
+                "detector": SHA_2,
+                "postgres": SHA_3,
+            }
+
+            def ensure(ref, *, pull=True, refresh=False, offline=False):
+                calls.append((ref, refresh, offline))
+                if "safeline-mgt" in ref:
+                    return fake_image(
+                        ref,
+                        image_id=SHA_1,
+                        digest=SHA_1,
+                        env=("NGINX_VERSION=1.30.99-test",),
+                    )
+                if "safeline-detector" in ref:
+                    return fake_image(ref, image_id=SHA_2, digest=SHA_2)
+                return fake_image(ref, image_id=SHA_3, digest=SHA_3)
+
+            opts = options_for(tmp_path, compose_path=compose)
+            with mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(
+                docker_utils, "probe_image", side_effect=self._probe
+            ):
+                resolution = SafeLineAdapter().resolve(opts)
+            compose_sha = hashlib.sha256(compose.read_bytes()).hexdigest()
+        self.assertEqual(resolution["version"], "v1.2.3-test")
+        self.assertEqual(resolution["digest"], digests["mgt"])
+        self.assertEqual(resolution["resident"]["nginx_version"], "1.30.99-test")
+        self.assertEqual(resolution["resident"]["commit"], "deadbeef")
+        by_role = {item["role"]: item for item in resolution["images"]}
+        self.assertEqual(set(by_role), {"mgt", "detector", "postgres"})
+        self.assertEqual(by_role["mgt"]["version"], "v1.2.3-test")
+        self.assertEqual(by_role["detector"]["version"], "v1.2.3-test")
+        self.assertEqual(by_role["postgres"]["version"], "15.18")
+        self.assertEqual(by_role["detector"]["digest"], digests["detector"])
+        self.assertEqual(resolution["rules"]["version"], "v1.2.3-test")
+        self.assertEqual(
+            resolution["source"]["sha256"],
+            compose_sha,
+        )
+        self.assertEqual(resolution["missing_evidence"], [])
+        # Floating SafeLine images refresh, the pinned Postgres tag does not.
+        refresh_by_ref = {ref: refresh for ref, refresh, _ in calls}
+        self.assertTrue(refresh_by_ref["chaitin/safeline-mgt:latest"])
+        self.assertTrue(refresh_by_ref["chaitin/safeline-detector:latest"])
+        self.assertFalse(refresh_by_ref["chaitin/safeline-postgres:15.18"])
+
+    def test_resolve_overrides_online_fetch_and_offline_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            opts = options_for(
+                tmp_path,
+                env={
+                    "WAF_BENCH_SAFELINE_IMAGE_PREFIX": "mirror.example/safeline",
+                    "WAF_BENCH_SAFELINE_IMAGE_TAG": "2.2.2-test",
+                },
+            )
+            fetched = http_utils.FetchResult(
+                data=self.COMPOSE.encode("utf-8"),
+                url="https://example.org/compose.yaml",
+                etag=None,
+                last_modified=None,
+            )
+            refs: list[str] = []
+
+            def ensure(ref, *, pull=True, refresh=False, offline=False):
+                refs.append(ref)
+                return fake_image(
+                    ref,
+                    labels={"org.opencontainers.image.version": "v2.2.2-test"}
+                    if "safeline-mgt" in ref
+                    else None,
+                )
+
+            with mock.patch.object(
+                http_utils, "fetch_bytes", return_value=fetched
+            ) as fetch, mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(
+                docker_utils, "probe_image", side_effect=self._probe
+            ):
+                resolution = SafeLineAdapter().resolve(opts)
+            fetch.assert_called_once()
+            self.assertIn(
+                "mirror.example/safeline/safeline-mgt:2.2.2-test", refs
+            )
+            self.assertIn(
+                "mirror.example/safeline/safeline-detector:2.2.2-test", refs
+            )
+            self.assertEqual(resolution["source"]["kind"], "official-compose")
+            self.assertTrue((tmp_path / "cache" / "compose.yaml").is_file())
+
+            offline_opts = options_for(
+                tmp_path,
+                env={
+                    "WAF_BENCH_SAFELINE_IMAGE_PREFIX": "mirror.example/safeline",
+                    "WAF_BENCH_SAFELINE_IMAGE_TAG": "2.2.2-test",
+                },
+                offline=True,
+            )
+            with mock.patch.object(
+                http_utils, "fetch_bytes", side_effect=AssertionError("network used")
+            ), mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(
+                docker_utils, "probe_image", side_effect=self._probe
+            ):
+                cached = SafeLineAdapter().resolve(offline_opts)
+            self.assertEqual(cached["source"]["kind"], "cached-compose")
+            self.assertEqual(cached["version"], "v1.2.3-test")
+
+            with tempfile.TemporaryDirectory() as empty:
+                missing_cache = options_for(Path(empty), offline=True)
+                with self.assertRaises(PerfSkip):
+                    SafeLineAdapter().resolve(missing_cache)
+
+    def test_lifecycle_compose_env_start_stop_and_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            compose = tmp_path / "compose.yaml"
+            compose.write_text(self.COMPOSE, encoding="utf-8")
+            opts = options_for(
+                tmp_path,
+                compose_path=compose,
+                extra={"mgt_port": 19443},
+            )
+            calls: list[list[object]] = []
+
+            def run_docker(args, *, timeout=120.0):
+                calls.append(list(args))
+                if args[:2] == ["compose", "-f"] and "ps" in args:
+                    return completed(0, "container-id-1\n")
+                return completed(0)
+
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                return_value=fake_image(
+                    "chaitin/safeline-mgt:latest",
+                    labels={"org.opencontainers.image.version": "v1.2.3-test"},
+                    env=("NGINX_VERSION=1.30.99-test",),
+                ),
+            ), mock.patch.object(
+                docker_utils, "probe_image", side_effect=self._probe
+            ), mock.patch.object(
+                docker_utils, "run_docker", side_effect=run_docker
+            ):
+                adapter = SafeLineAdapter()
+                prepared = adapter.prepare(opts)
+                artifacts = prepared["artifacts"]
+                self.assertTrue(Path(artifacts["compose_path"]).is_file())
+                self.assertTrue(Path(artifacts["env_path"]).is_file())
+                self.assertEqual(
+                    os.stat(artifacts["env_path"]).st_mode & 0o777, 0o600
+                )
+                self.assertTrue(
+                    (Path(artifacts["safeline_dir"]) / "resources" / "mgt").is_dir()
+                )
+                started = adapter.start(opts)
+                self.assertEqual(started["state"], "running")
+                self.assertEqual(started["ports"]["management"], 19443)
+                status = adapter.status(opts, check_runtime=True)
+                self.assertTrue(status["is_active"])
+                self.assertTrue(status["runtime"]["running"])
+                with self.assertRaises(TargetBusyError):
+                    ModSecurityAdapter().start(options_for(tmp_path))
+                stopped = adapter.stop(opts)
+                self.assertEqual(stopped["state"], "stopped")
+                self.assertIsNone(TargetRunLock(opts.state_dir).read_owner())
+                cleaned = adapter.cleanup(opts)
+                self.assertTrue(cleaned["cleanup"]["runtime_removed"])
+                self.assertFalse(opts.runtime_dir.exists())
+            self.assertTrue(
+                any("up" in call and "-d" in call for call in calls), calls
+            )
+            self.assertTrue(
+                any("down" in call and "--remove-orphans" in call for call in calls),
+                calls,
+            )
+
+
+class AaWafAdapterTests(unittest.TestCase):
+    def test_resolve_local_packages_reads_ver_and_image_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            program, images = make_aawaf_packages(tmp_path)
+            opts = options_for(
+                tmp_path,
+                local_packages={"cloudwaf": program, "images": images},
+            )
+            resolution = AaWafAdapter().resolve(opts)
+            program_sha = hashlib.sha256(program.read_bytes()).hexdigest()
+            images_sha = hashlib.sha256(images.read_bytes()).hexdigest()
+        self.assertEqual(resolution["version"], "7.9-test")
+        self.assertEqual(resolution["resident"]["engine_version"], "5.4-test")
+        self.assertEqual(
+            resolution["digest"],
+            "sha256:" + program_sha,
+        )
+        self.assertEqual(resolution["digest_kind"], "package_sha256")
+        self.assertEqual(
+            resolution["packages"]["cloudwaf"]["sha256"],
+            program_sha,
+        )
+        self.assertEqual(
+            resolution["packages"]["images"]["sha256"],
+            images_sha,
+        )
+        self.assertEqual(resolution["version_file"]["path"], "console/.ver")
+        self.assertEqual(resolution["rules"]["version"], "5.4-test")
+        self.assertEqual(
+            [item["repo_tags"] for item in resolution["images"]],
+            [["btwaf-openresty:latest"], ["btwaf-mysql:latest"]],
+        )
+        for item in resolution["images"]:
+            self.assertRegex(item["image_id"], r"^sha256:[a-f0-9]{64}$")
+            self.assertEqual(item["digest"], item["image_id"])
+            self.assertTrue(item["ref"])
+        self.assertEqual(resolution["missing_evidence"], [])
+        self.assertEqual(resolution["source"]["kind"], "local-package")
+
+    def test_online_download_cache_and_offline_use(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            program_bytes_path, images_bytes_path = make_aawaf_packages(tmp_path)
+            program_bytes = program_bytes_path.read_bytes()
+            images_bytes = images_bytes_path.read_bytes()
+            downloaded: list[str] = []
+
+            def fake_download(url, destination, **kwargs):
+                downloaded.append(url)
+                destination = Path(destination)
+                data = (
+                    program_bytes
+                    if "cloudwaf" in url
+                    else images_bytes
+                )
+                destination.write_bytes(data)
+                return {
+                    "url": url,
+                    "path": destination,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size_bytes": len(data),
+                    "etag": None,
+                    "last_modified": None,
+                }
+
+            opts = options_for(
+                tmp_path,
+                urls={
+                    "cloudwaf": "https://example.org/cloudwaf-latest.tar.gz",
+                    "images": "https://example.org/images-latest.tar.gz",
+                },
+            )
+            with mock.patch.object(
+                http_utils, "download_file", side_effect=fake_download
+            ) as download_mock:
+                resolution = AaWafAdapter().resolve(opts)
+            self.assertEqual(download_mock.call_count, 2)
+            self.assertEqual(
+                downloaded,
+                [
+                    "https://example.org/cloudwaf-latest.tar.gz",
+                    "https://example.org/images-latest.tar.gz",
+                ],
+            )
+            self.assertEqual(resolution["source"]["kind"], "official-package")
+            self.assertTrue(
+                (tmp_path / "cache" / "packages" / "cloudwaf-latest.tar.gz").is_file()
+            )
+
+            offline_opts = options_for(
+                tmp_path,
+                urls={
+                    "cloudwaf": "https://example.org/cloudwaf-latest.tar.gz",
+                    "images": "https://example.org/images-latest.tar.gz",
+                },
+                offline=True,
+            )
+            with mock.patch.object(
+                http_utils,
+                "download_file",
+                side_effect=AssertionError("network used"),
+            ):
+                cached = AaWafAdapter().resolve(offline_opts)
+            self.assertEqual(cached["source"]["kind"], "cached-package")
+            self.assertEqual(cached["version"], "7.9-test")
+
+            with tempfile.TemporaryDirectory() as empty:
+                with self.assertRaises(PerfSkip):
+                    AaWafAdapter().resolve(options_for(Path(empty), offline=True))
+
+    def test_prepare_extracts_program_and_nested_images(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            program, images = make_aawaf_packages(tmp_path)
+            opts = options_for(
+                tmp_path,
+                local_packages={"cloudwaf": program, "images": images},
+            )
+            adapter = AaWafAdapter()
+            state = adapter.prepare(opts)
+            artifacts = state["artifacts"]
+            program_dir = Path(artifacts["program_dir"])
+            self.assertEqual(
+                (program_dir / "console" / ".ver").read_text(encoding="utf-8").strip(),
+                "7.9-test",
+            )
+            self.assertTrue((program_dir / "mysql" / "conf" / "conf.d" / "my.cnf").is_file())
+            nested = artifacts["nested_images"]
+            self.assertEqual(len(nested), 2)
+            for item in nested:
+                self.assertTrue(Path(item["path"]).is_file())
+                self.assertRegex(item["sha256"], r"^[a-f0-9]{64}$")
+
+    def test_extraction_and_config_digest_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bad_program = tmp_path / "bad.tar.gz"
+            make_gzip_tar(bad_program, {"../escape.txt": b"evil"})
+            with self.assertRaises(PerfFailure):
+                extract_program_archive(bad_program, tmp_path / "out")
+            self.assertFalse((tmp_path / "escape.txt").exists())
+
+            config_bytes = b'{"architecture":"amd64","os":"linux"}'
+            wrong_hex = "0" * 64
+            inner = io.BytesIO()
+            with tarfile.open(fileobj=inner, mode="w") as archive:
+                manifest = [
+                    {
+                        "Config": f"blobs/sha256/{wrong_hex}",
+                        "RepoTags": ["btwaf-openresty:latest"],
+                        "Layers": [],
+                    }
+                ]
+                add_tar_file(
+                    archive,
+                    "manifest.json",
+                    json.dumps(manifest).encode("utf-8"),
+                )
+                add_tar_file(archive, f"blobs/sha256/{wrong_hex}", config_bytes)
+            images = tmp_path / "bad-images.tar.gz"
+            make_gzip_tar(images, {"btwaf-openresty:latest.tar": inner.getvalue()})
+            with self.assertRaises(PerfFailure) as raised:
+                inspect_image_archive(images)
+            self.assertIn("digest mismatch", str(raised.exception))
+
+    def test_lifecycle_start_lock_stop_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            program, images = make_aawaf_packages(tmp_path)
+            opts = options_for(
+                tmp_path,
+                local_packages={"cloudwaf": program, "images": images},
+                target_port=18081,
+                upstream_port=18082,
+                ssl_port=18443,
+                extra={"mysql_port": 33061},
+            )
+            run_calls: list[list[object]] = []
+
+            def run_docker(args, *, timeout=120.0):
+                run_calls.append(list(args))
+                return completed(0)
+
+            with mock.patch.object(
+                docker_utils, "run_docker", side_effect=run_docker
+            ), mock.patch.object(
+                docker_utils, "container_running", return_value=True
+            ):
+                adapter = AaWafAdapter()
+                adapter.prepare(opts)
+                started = adapter.start(opts)
+                self.assertEqual(started["state"], "running")
+                self.assertEqual(len(started["runtime"]["containers"]), 2)
+                self.assertEqual(started["ports"]["mysql"], 33061)
+                self.assertTrue(
+                    any(call and call[0] == "load" for call in run_calls),
+                    run_calls,
+                )
+                with self.assertRaises(TargetBusyError):
+                    ZeroWafAdapter().start(opts)
+                status = adapter.status(opts, check_runtime=False)
+                self.assertTrue(status["is_active"])
+                stopped = adapter.stop(opts)
+                self.assertEqual(stopped["state"], "stopped")
+                self.assertIsNone(TargetRunLock(opts.state_dir).read_owner())
+                cleaned = adapter.cleanup(opts)
+                self.assertTrue(cleaned["cleanup"]["runtime_removed"])
+                self.assertFalse(opts.runtime_dir.exists())
+
+
+class ModSecurityAdapterTests(unittest.TestCase):
+    PROBE = "\n".join(
+        [
+            "CRS_VERSION=4.99.0",
+            "MODSECURITY_VERSION=3.0.99",
+            "NGINX_VERSION=1.99.0",
+            "RULE_FILES=12",
+            "RULE_COUNT=345",
+        ]
+    )
+
+    def test_parse_probe_output_and_resolve(self) -> None:
+        parsed = parse_probe_output(self.PROBE)
+        self.assertEqual(parsed["crs_version"], "4.99.0")
+        self.assertEqual(parsed["modsecurity_version"], "3.0.99")
+        self.assertEqual(parsed["rule_count"], 345)
+        self.assertEqual(parsed["rule_files"], 12)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ensure_calls: list[tuple[str, bool, bool]] = []
+
+            def ensure(ref, *, pull=True, refresh=False, offline=False):
+                ensure_calls.append((ref, refresh, offline))
+                return fake_image(ref, image_id=SHA_1, digest=SHA_2)
+
+            opts = options_for(tmp_path)
+            with mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(
+                docker_utils, "probe_image", return_value=self.PROBE
+            ):
+                resolution = ModSecurityAdapter().resolve(opts)
+        self.assertEqual(
+            ensure_calls,
+            [("owasp/modsecurity-crs:nginx", True, False)],
+        )
+        self.assertEqual(resolution["version"], "4.99.0")
+        self.assertEqual(resolution["digest"], SHA_2)
+        self.assertEqual(resolution["resident"]["version"], "3.0.99")
+        self.assertEqual(resolution["resident"]["nginx_version"], "1.99.0")
+        self.assertEqual(resolution["rules"]["version"], "4.99.0")
+        self.assertEqual(resolution["rules"]["count"], 345)
+        self.assertEqual(resolution["missing_evidence"], [])
+
+    def test_probe_failure_pinned_tag_fallback_and_partial_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ref = "owasp/modsecurity-crs:5.0.0-nginx-202601010000-test"
+            opts = options_for(
+                tmp_path,
+                env={"WAF_BENCH_MODSECURITY_IMAGE": ref},
+            )
+            ensure_calls: list[tuple[str, bool, bool]] = []
+
+            def ensure(image_ref, *, pull=True, refresh=False, offline=False):
+                ensure_calls.append((image_ref, refresh, offline))
+                return fake_image(image_ref, digest=None)
+
+            with mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(
+                docker_utils,
+                "probe_image",
+                side_effect=PerfFailure("probe failed"),
+            ):
+                resolution = ModSecurityAdapter().resolve(opts)
+            self.assertEqual(ensure_calls, [(ref, False, False)])
+            self.assertEqual(resolution["version"], "5.0.0")
+            self.assertIn("tag:crs:5.0.0", resolution["version_evidence"])
+            self.assertIsNone(resolution["resident"]["version"])
+            self.assertIsNone(resolution["rules"]["count"])
+            self.assertIn("resident.version", resolution["missing_evidence"])
+            self.assertIn("rules.count", resolution["missing_evidence"])
+            self.assertEqual(resolution["digest"], SHA_1)
+            self.assertEqual(resolution["digest_kind"], "image_id")
+
+    def test_prepare_start_stop_and_single_target_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            opts = options_for(
+                tmp_path,
+                target_port=18091,
+                upstream_port=18092,
+                ssl_port=18444,
+            )
+            run_calls: list[list[object]] = []
+
+            def run_docker(args, *, timeout=120.0):
+                run_calls.append(list(args))
+                return completed(0)
+
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                return_value=fake_image(
+                    "owasp/modsecurity-crs:nginx", image_id=SHA_1, digest=SHA_2
+                ),
+            ), mock.patch.object(
+                docker_utils, "probe_image", return_value=self.PROBE
+            ), mock.patch.object(
+                docker_utils, "run_docker", side_effect=run_docker
+            ), mock.patch.object(
+                docker_utils, "container_running", return_value=True
+            ):
+                adapter = ModSecurityAdapter()
+                prepared = adapter.prepare(opts)
+                launch_path = Path(prepared["artifacts"]["launch_path"])
+                self.assertTrue(launch_path.is_file())
+                launch = json.loads(launch_path.read_text(encoding="utf-8"))
+                self.assertEqual(launch["env"]["PORT"], "18091")
+                self.assertEqual(
+                    launch["env"]["BACKEND"], "http://127.0.0.1:18092"
+                )
+                started = adapter.start(opts)
+                self.assertEqual(started["state"], "running")
+                self.assertEqual(started["ports"]["target"], 18091)
+                self.assertEqual(len(started["runtime"]["containers"]), 1)
+                run_call = run_calls[-1]
+                self.assertIn("PORT=18091", run_call)
+                self.assertIn("BACKEND=http://127.0.0.1:18092", run_call)
+                self.assertIn("--network", run_call)
+                with self.assertRaises(TargetBusyError):
+                    AaWafAdapter().start(options_for(tmp_path))
+                status = adapter.status(opts, check_runtime=False)
+                self.assertTrue(status["is_active"])
+                stopped = adapter.stop(opts)
+                self.assertEqual(stopped["state"], "stopped")
+                self.assertIsNone(TargetRunLock(opts.state_dir).read_owner())
+                cleaned = adapter.cleanup(opts)
+                self.assertTrue(cleaned["cleanup"]["runtime_removed"])
+                self.assertFalse(opts.runtime_dir.exists())
+
+
+class LifecycleContractTests(unittest.TestCase):
+    def test_workspace_path_guard_keeps_cache_out_of_tracked_repo(self) -> None:
+        with self.assertRaises(UsageError):
+            ensure_workspace_path(REPO_ROOT / "cache", label="cache")
+        self.assertTrue(str(REPO_ROOT / ".data" / "x"))
+        with tempfile.TemporaryDirectory() as tmp:
+            resolved = ensure_workspace_path(Path(tmp) / "cache", label="cache")
+            self.assertEqual(resolved, (Path(tmp) / "cache").resolve())
+
+    def test_persistent_single_target_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            lock = TargetRunLock(state_dir)
+            owner = lock.acquire("0waf")
+            self.assertEqual(owner["target"], "0waf")
+            self.assertEqual(
+                TargetRunLock.current_owner(state_dir)["target"], "0waf"
+            )
+            with self.assertRaises(TargetBusyError):
+                TargetRunLock(state_dir).acquire("safeline")
+            with self.assertRaises(PerfFailure):
+                TargetRunLock(state_dir).acquire("0waf")
+            with self.assertRaises(TargetBusyError):
+                TargetRunLock(state_dir).release("safeline")
+            released = TargetRunLock(state_dir).release("0waf")
+            self.assertEqual(released["target"], "0waf")
+            self.assertIsNone(TargetRunLock.current_owner(state_dir))
+            second = TargetRunLock(state_dir).acquire("safeline")
+            self.assertEqual(second["target"], "safeline")
+            TargetRunLock(state_dir).release("safeline")
+
+    def test_targetctl_help_list_and_status_without_docker(self) -> None:
+        script = REPO_ROOT / "scripts" / "targetctl.py"
+        help_result = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        for command in ("resolve", "prepare", "start", "stop", "cleanup", "status"):
+            self.assertIn(command, help_result.stdout)
+
+        list_result = subprocess.run(
+            [sys.executable, str(script), "list", "--json"],
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(list_result.returncode, 0, list_result.stderr)
+        items = json.loads(list_result.stdout)
+        self.assertEqual([item["name"] for item in items], list(TARGET_ORDER))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            status_result = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "status",
+                    "--skip-runtime",
+                    "--json",
+                    "--state-dir",
+                    tmp,
+                ],
+                cwd=str(REPO_ROOT),
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(status_result.returncode, 0, status_result.stderr)
+            statuses = json.loads(status_result.stdout)
+            self.assertEqual(len(statuses), 4)
+            for item in statuses:
+                self.assertEqual(item["state"], "not_initialized")
+                self.assertFalse(item["is_active"])
+                self.assertIsNone(item["active_target"])
+
+        invalid = subprocess.run(
+            [sys.executable, str(script), "resolve", "not-a-target"],
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(invalid.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

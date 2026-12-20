@@ -1,0 +1,36 @@
+name: Bug 报告
+description: 报告 waf-bench 的可复现问题（安全问题请使用私密渠道）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请勿提交真实凭据、私钥、第三方规则/语料、完整镜像层或含敏感数据的结果文件。安全漏洞请通过 SECURITY.md 中的私密渠道报告。
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 说明实际行为与预期行为。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 提供最小复现步骤与相关命令。
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / commit
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 操作系统、Go/Python/Docker 版本、目标适配器与输入类型（无需粘贴真实数据）。
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或校验错误

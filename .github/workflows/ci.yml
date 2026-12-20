@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout public 0waf shared packages
+        uses: actions/checkout@v4
+        with:
+          repository: 0waf/0waf
+          path: 0waf-src
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Prepare temporary workspace for untagged public module
+        run: |
+          cat > "$RUNNER_TEMP/go.work" <<EOF
+          go 1.26.0
+
+          use (
+            $GITHUB_WORKSPACE
+            $GITHUB_WORKSPACE/0waf-src
+          )
+
+          replace github.com/0waf/0waf v0.1.0 => $GITHUB_WORKSPACE/0waf-src
+          EOF
+
+      - name: Go test, vet, and build
+        env:
+          GOWORK: ${{ runner.temp }}/go.work
+          GOFLAGS: "-mod=readonly"
+        run: |
+          go test -count=1 ./...
+          go vet ./...
+          go build ./...
+
+      - name: Python unit tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Validate CLI entrypoints
+        run: |
+          python3 scripts/targetctl.py --help >/dev/null
+          python3 scripts/validate-report.py --help >/dev/null
+          python3 scripts/generate-report.py --help >/dev/null
+          python3 tools/validate_report.py --help >/dev/null
+          python3 tools/generate_report.py --help >/dev/null
+          bash -n scripts/fetch-blazehttp-corpus.sh
+          bash -n scripts/check-public-boundary.sh
+
+      - name: Public boundary and link checks
+        run: bash scripts/check-public-boundary.sh

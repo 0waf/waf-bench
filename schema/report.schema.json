@@ -1,0 +1,483 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0waf/waf-bench/schema/report.schema.json",
+  "title": "waf-bench summary.json report",
+  "description": "Unified four-target benchmark summary. Complete status additionally requires all four target entries, exact version/digest evidence, ruleset, BlazeHTTP full/effective dataset metadata, measured metrics for every target, provenance, and hashes; the Python validator enforces these rules.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "kind",
+    "status",
+    "complete",
+    "run_id",
+    "date",
+    "environment",
+    "targets",
+    "ruleset",
+    "datasets",
+    "metrics",
+    "provenance",
+    "hashes"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "kind": { "const": "waf-bench-report" },
+    "status": { "enum": ["complete", "partial"] },
+    "complete": { "type": "boolean" },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$"
+    },
+    "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "completeness": {
+      "type": "object",
+      "required": [
+        "required_targets",
+        "present_targets",
+        "missing_targets",
+        "missing_evidence",
+        "missing_metrics",
+        "complete"
+      ],
+      "properties": {
+        "required_targets": {
+          "type": "array",
+          "prefixItems": [
+            { "const": "0waf" },
+            { "const": "safeline" },
+            { "const": "baota-aawaf" },
+            { "const": "nginx-modsecurity" }
+          ],
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "present_targets": { "type": "array", "items": { "type": "string" } },
+        "missing_targets": { "type": "array", "items": { "type": "string" } },
+        "missing_evidence": { "type": "array", "items": { "type": "string" } },
+        "missing_metrics": { "type": "array", "items": { "type": "string" } },
+        "complete": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "environment": {
+      "type": "object",
+      "required": [
+        "host",
+        "cpu",
+        "memory",
+        "kernel",
+        "docker",
+        "cpuset",
+        "origin",
+        "upstream"
+      ],
+      "properties": {
+        "host": { "$ref": "#/$defs/nonEmptyString" },
+        "cpu": { "$ref": "#/$defs/nonEmptyString" },
+        "cpu_count": { "type": ["integer", "null"], "minimum": 1 },
+        "memory": { "$ref": "#/$defs/nonEmptyString" },
+        "memory_total_kib": { "type": ["integer", "null"], "minimum": 1 },
+        "kernel": { "$ref": "#/$defs/nonEmptyString" },
+        "docker": { "$ref": "#/$defs/nonEmptyString" },
+        "cpuset": { "$ref": "#/$defs/nonEmptyString" },
+        "origin": { "$ref": "#/$defs/nonEmptyString" },
+        "upstream": { "$ref": "#/$defs/nonEmptyString" }
+      },
+      "additionalProperties": true
+    },
+    "targets": {
+      "type": "array",
+      "maxItems": 4,
+      "items": { "$ref": "#/$defs/target" }
+    },
+    "ruleset": {
+      "type": "object",
+      "properties": {
+        "source": { "$ref": "#/$defs/nonEmptyString" },
+        "version": { "$ref": "#/$defs/exactVersion" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "count": { "type": ["integer", "null"], "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "datasets": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dataset" }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "0waf": { "$ref": "#/$defs/targetMetrics" },
+        "safeline": { "$ref": "#/$defs/targetMetrics" },
+        "baota-aawaf": { "$ref": "#/$defs/targetMetrics" },
+        "nginx-modsecurity": { "$ref": "#/$defs/targetMetrics" }
+      },
+      "additionalProperties": true
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "tool": { "$ref": "#/$defs/nonEmptyString" },
+        "tool_version": { "type": ["string", "null"] },
+        "command": {
+          "oneOf": [
+            { "$ref": "#/$defs/nonEmptyString" },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/nonEmptyString" }
+            }
+          ]
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "sha256"],
+            "properties": {
+              "kind": { "$ref": "#/$defs/nonEmptyString" },
+              "name": { "type": ["string", "null"] },
+              "path": { "type": ["string", "null"] },
+              "source": { "type": ["string", "null"] },
+              "reference": { "type": ["string", "null"] },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "hashes": {
+      "type": "object",
+      "properties": {
+        "ruleset": { "$ref": "#/$defs/sha256" },
+        "datasets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "sha256"],
+            "properties": {
+              "name": { "$ref": "#/$defs/nonEmptyString" },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "raw_results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^(?:sha256:)?[a-fA-F0-9]{64}$"
+    },
+    "exactVersion": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "not": {
+        "enum": [
+          "latest",
+          "unknown",
+          "tbd",
+          "todo",
+          "n/a",
+          "na",
+          "placeholder",
+          "none",
+          "null"
+        ]
+      }
+    },
+    "nullableExactVersion": {
+      "oneOf": [
+        { "$ref": "#/$defs/exactVersion" },
+        { "type": "null" }
+      ]
+    },
+    "nullableDigest": {
+      "oneOf": [
+        { "$ref": "#/$defs/digest" },
+        { "type": "null" }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "required": ["kind", "reference", "resolved_at"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/nonEmptyString" },
+        "reference": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"] },
+        "file_name": { "type": ["string", "null"] },
+        "override": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "array", "items": { "type": "string" } },
+            { "type": "null" }
+          ]
+        },
+        "latest": { "type": "boolean" },
+        "sha256": { "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "size_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "resolved_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": true
+    },
+    "imageRecord": {
+      "type": "object",
+      "required": ["ref", "image_id", "digest"],
+      "properties": {
+        "role": { "type": ["string", "null"] },
+        "ref": { "$ref": "#/$defs/nonEmptyString" },
+        "version": { "$ref": "#/$defs/nullableExactVersion" },
+        "image_id": { "$ref": "#/$defs/digest" },
+        "digest": { "$ref": "#/$defs/nullableDigest" },
+        "repo_digest": { "type": ["string", "null"] },
+        "digest_kind": { "type": ["string", "null"] },
+        "repo_digests": { "type": "array", "items": { "type": "string" } },
+        "repo_tags": { "type": "array", "items": { "type": "string" } },
+        "architecture": { "type": ["string", "null"] },
+        "os": { "type": ["string", "null"] },
+        "created": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "name",
+        "site_target",
+        "product",
+        "version",
+        "digest",
+        "source",
+        "resident",
+        "rules",
+        "version_evidence",
+        "resolved_at"
+      ],
+      "properties": {
+        "name": {
+          "enum": ["0waf", "safeline", "baota-aawaf", "nginx-modsecurity"]
+        },
+        "site_target": {
+          "enum": ["0waf", "safeline", "aawaf", "modsecurity"]
+        },
+        "product": { "$ref": "#/$defs/nonEmptyString" },
+        "version": { "$ref": "#/$defs/nullableExactVersion" },
+        "digest": { "$ref": "#/$defs/nullableDigest" },
+        "digest_kind": { "type": ["string", "null"] },
+        "source": { "$ref": "#/$defs/source" },
+        "image": { "$ref": "#/$defs/imageRecord" },
+        "images": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/imageRecord" }
+        },
+        "packages": {
+          "type": "object",
+          "properties": {
+            "cloudwaf": { "$ref": "#/$defs/source" },
+            "images": { "$ref": "#/$defs/source" }
+          },
+          "additionalProperties": true
+        },
+        "version_file": {
+          "type": "object",
+          "required": ["path", "value"],
+          "properties": {
+            "path": { "$ref": "#/$defs/nonEmptyString" },
+            "value": { "$ref": "#/$defs/exactVersion" }
+          }
+        },
+        "resident": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "$ref": "#/$defs/nonEmptyString" },
+            "version": { "$ref": "#/$defs/nullableExactVersion" }
+          },
+          "additionalProperties": true
+        },
+        "rules": {
+          "type": "object",
+          "required": ["source", "version"],
+          "properties": {
+            "source": { "$ref": "#/$defs/nonEmptyString" },
+            "version": { "$ref": "#/$defs/nullableExactVersion" },
+            "sha256": { "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+            "count": { "type": ["integer", "null"], "minimum": 0 },
+            "bundled": { "type": "boolean" }
+          },
+          "additionalProperties": true
+        },
+        "version_evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonEmptyString" }
+        },
+        "missing_evidence": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "resolved_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": true
+    },
+    "scope": {
+      "type": "object",
+      "required": ["samples", "black", "white"],
+      "properties": {
+        "samples": { "type": "integer", "minimum": 1 },
+        "black": { "type": "integer", "minimum": 0 },
+        "white": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "exclusions": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    },
+    "dataset": {
+      "type": "object",
+      "required": ["name", "version", "source", "samples", "sha256", "scopes"],
+      "properties": {
+        "name": { "$ref": "#/$defs/nonEmptyString" },
+        "version": { "$ref": "#/$defs/exactVersion" },
+        "source": { "$ref": "#/$defs/nonEmptyString" },
+        "revision": { "type": ["string", "null"] },
+        "samples": { "type": "integer", "minimum": 1 },
+        "black": { "type": "integer", "minimum": 0 },
+        "white": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "hash_kind": { "type": "string" },
+        "scopes": {
+          "type": "object",
+          "required": ["full", "effective"],
+          "properties": {
+            "full": { "$ref": "#/$defs/scope" },
+            "effective": { "$ref": "#/$defs/scope" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "rateMetric": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "value"],
+          "properties": {
+            "status": { "const": "measured" },
+            "value": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "value"],
+          "properties": {
+            "status": { "enum": ["not_run", "error", "not_applicable"] },
+            "value": { "type": "null" },
+            "reason": { "type": "string" }
+          }
+        }
+      ],
+      "additionalProperties": true
+    },
+    "positiveMetric": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "value"],
+          "properties": {
+            "status": { "const": "measured" },
+            "value": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "value"],
+          "properties": {
+            "status": { "enum": ["not_run", "error", "not_applicable"] },
+            "value": { "type": "null" },
+            "reason": { "type": "string" }
+          }
+        }
+      ],
+      "additionalProperties": true
+    },
+    "latencyMetric": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["status", "value"],
+          "properties": {
+            "status": { "const": "measured" },
+            "value": {
+              "type": "object",
+              "required": ["mean", "p50", "p95", "p99"],
+              "properties": {
+                "mean": { "type": "number", "minimum": 0 },
+                "p50": { "type": "number", "minimum": 0 },
+                "p95": { "type": "number", "minimum": 0 },
+                "p99": { "type": "number", "minimum": 0 }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["status", "value"],
+          "properties": {
+            "status": { "enum": ["not_run", "error", "not_applicable"] },
+            "value": { "type": "null" },
+            "reason": { "type": "string" }
+          }
+        }
+      ],
+      "additionalProperties": true
+    },
+    "targetMetrics": {
+      "type": "object",
+      "required": [
+        "detection",
+        "false_positive_rate",
+        "accuracy",
+        "rps",
+        "latency_ms",
+        "rss_kib"
+      ],
+      "properties": {
+        "detection": { "$ref": "#/$defs/rateMetric" },
+        "false_positive_rate": { "$ref": "#/$defs/rateMetric" },
+        "accuracy": { "$ref": "#/$defs/rateMetric" },
+        "rps": { "$ref": "#/$defs/positiveMetric" },
+        "latency_ms": { "$ref": "#/$defs/latencyMetric" },
+        "rss_kib": { "$ref": "#/$defs/positiveMetric" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

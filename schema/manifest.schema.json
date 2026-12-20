@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0waf/waf-bench/schema/manifest.schema.json",
+  "title": "waf-bench report bundle manifest",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "kind",
+    "run_id",
+    "date",
+    "status",
+    "complete",
+    "files"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "kind": { "const": "waf-bench-report-manifest" },
+    "run_id": { "type": "string", "minLength": 3 },
+    "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "status": { "enum": ["complete", "partial"] },
+    "complete": { "type": "boolean" },
+    "files": {
+      "type": "object",
+      "required": ["summary", "report_md"],
+      "properties": {
+        "summary": { "$ref": "#/$defs/fileEntry" },
+        "report_md": { "$ref": "#/$defs/fileEntry" },
+        "site_entry": { "$ref": "#/$defs/fileEntry" }
+      },
+      "additionalProperties": true
+    },
+    "generator": {
+      "type": "object",
+      "properties": {
+        "tool": { "type": "string" },
+        "script": { "type": "string" },
+        "generated_at": { "type": "string", "format": "date-time" },
+        "command": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "array", "items": { "type": "string" } }
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "hashes": { "type": "object" }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "fileEntry": {
+      "type": "object",
+      "required": ["path", "sha256", "size_bytes"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$)).+$"
+        },
+        "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+        "size_bytes": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    }
+  }
+}

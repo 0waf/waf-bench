@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "name": "safeline",
+  "site_target": "safeline",
+  "product": "SafeLine CE",
+  "status": "adapter-ready",
+  "summary": "SafeLine Community Edition resolved from the official public compose file and official image tags; every compose image digest and the exact SafeLine version are recorded.",
+  "version_resolution": {
+    "strategy": "official-compose-latest",
+    "latest": true,
+    "compose_url": "https://waf-ce.chaitin.cn/release/latest/compose.yaml",
+    "compose_url_env": "WAF_BENCH_SAFELINE_COMPOSE_URL",
+    "compose_path_env": "WAF_BENCH_SAFELINE_COMPOSE",
+    "defaults": {
+      "image_prefix": "chaitin",
+      "image_tag": "latest",
+      "postgres_image": "chaitin/safeline-postgres:15.18",
+      "arch_suffix": "",
+      "region": "",
+      "release": ""
+    },
+    "overrides": {
+      "image_prefix_env": "WAF_BENCH_SAFELINE_IMAGE_PREFIX",
+      "image_tag_env": "WAF_BENCH_SAFELINE_IMAGE_TAG",
+      "postgres_image_env": "WAF_BENCH_SAFELINE_POSTGRES_IMAGE",
+      "arch_suffix_env": "WAF_BENCH_SAFELINE_ARCH_SUFFIX",
+      "region_env": "WAF_BENCH_SAFELINE_REGION",
+      "release_env": "WAF_BENCH_SAFELINE_RELEASE"
+    },
+    "version_evidence": [
+      "Parse image references from the official public compose file with its documented variables expanded.",
+      "Pull or inspect every referenced image and record its image ID and repo digest (or image ID fallback).",
+      "Read the SafeLine version from /app/version inside the safeline-mgt image and record build metadata when available.",
+      "Record the compose source URL/path, compose SHA-256, resolution timestamp, and whether an override was used."
+    ]
+  },
+  "image": {
+    "primary_role": "mgt",
+    "roles": [
+      "mgt",
+      "detector",
+      "tengine",
+      "luigi",
+      "fvm",
+      "chaos",
+      "postgres"
+    ],
+    "redistributed": false,
+    "local_build_allowed": false
+  },
+  "rules": {
+    "bundled": true,
+    "external": false,
+    "source": "Bundled in the official safeline-detector component image; image digest and release version are recorded.",
+    "redistributed": false
+  },
+  "lifecycle": {
+    "module": "harness/adapters/safeline.py",
+    "cli": "scripts/targetctl.py",
+    "methods": [
+      "resolve",
+      "prepare",
+      "start",
+      "stop",
+      "cleanup",
+      "status"
+    ],
+    "start": "docker compose -f <downloaded official compose> --env-file <generated env> up -d",
+    "stop": "docker compose -f <downloaded official compose> --env-file <generated env> down --remove-orphans",
+    "single_target_guard": true
+  },
+  "host_requirements": {
+    "os": "linux",
+    "architecture": "amd64",
+    "docker": "Docker Engine with Compose v2",
+    "network": "Required to fetch the official compose file and pull floating official images unless a local compose path and offline pinned images are supplied.",
+    "ports": [
+      "9443/tcp (management console; override with MGT_PORT)",
+      "80/tcp and 443/tcp on the host network for the Tengine proxy"
+    ],
+    "resources": "Enough disk for seven official component images and persistent Safeline runtime directories; host network and bridge subnet (default 172.22.222.0/24) must not conflict with other services.",
+    "secrets": "Generated PostgreSQL and internal tokens are stored only in a 0600 env file under the external runtime directory and are never printed or committed.",
+    "sources": "https://waf-ce.chaitin.cn/release/latest/compose.yaml and official SafeLine component images."
+  },
+  "prepare": [
+    "Fetch the official public compose file (or use a local compose override) and record its source, timestamp, and SHA-256.",
+    "Expand compose image expressions using the latest official image tag, configurable image prefix/tag, and official Postgres image.",
+    "Resolve every image to its local image ID and registry repo digest, recording each component version.",
+    "Read the exact SafeLine version from /app/version in the safeline-mgt image.",
+    "Create an external runtime directory with Safeline data/log directories and a 0600 env file for generated secrets.",
+    "Before measurement, configure a protected site in SafeLine so the benchmark proxy port forwards to the disposable upstream server; this site bootstrap is a documented workstation step."
+  ],
+  "cleanup": [
+    "Run docker compose down --remove-orphans with the prepared compose/env files.",
+    "Remove the external runtime directory created by the adapter.",
+    "Leave pulled shared images and the local compose cache intact.",
+    "Do not redistribute SafeLine images, compose content, or rules."
+  ],
+  "version_fields": [
+    "targets[].version",
+    "targets[].digest",
+    "targets[].images[].role",
+    "targets[].images[].ref",
+    "targets[].images[].image_id",
+    "targets[].images[].digest",
+    "targets[].images[].version",
+    "targets[].source.sha256"
+  ],
+  "known_limits": [
+    "This adapter treats the official public compose file as an input; it does not copy or redistribute SafeLine's GPL compose/source into this Apache-2.0 repository.",
+    "Live site configuration through the SafeLine console/API is required before the proxy is a valid benchmark target; automated site bootstrap is not implemented and has not been measured on a workstation.",
+    "Real Docker deployment and benchmark numbers are pending self-hosted workstation execution; unit tests use mocks and temporary files.",
+    "Tengine uses host networking in the official compose layout, so port 80/443 conflicts must be resolved by the operator."
+  ],
+  "todo": [
+    "Execute and verify the official compose deployment on a self-hosted workstation and document SafeLine site bootstrap steps with observed ports.",
+    "Run the four-target benchmark and submit an audited, sanitized report."
+  ]
+}

@@ -1,0 +1,1481 @@
+"""Unified waf-bench report schema, completeness rules, and site mapping."""
+
+from __future__ import annotations
+
+import datetime as _dt
+import math
+import re
+import urllib.parse
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+from .adapters.base import (
+    SITE_TARGET_ORDER,
+    TARGET_ORDER,
+    TARGET_TO_SITE,
+    is_digest,
+    is_exact_version,
+    is_sha256,
+    sha256_bytes,
+)
+
+SCHEMA_VERSION = 1
+REPORT_KIND = "waf-bench-report"
+MANIFEST_KIND = "waf-bench-report-manifest"
+
+REQUIRED_ENVIRONMENT_KEYS = (
+    "host",
+    "cpu",
+    "memory",
+    "kernel",
+    "docker",
+    "cpuset",
+    "origin",
+    "upstream",
+)
+SITE_ENVIRONMENT_KEYS = ("host", "cpu", "memory", "kernel", "docker", "cpuset")
+REQUIRED_METRICS = (
+    "detection",
+    "false_positive_rate",
+    "accuracy",
+    "rps",
+    "latency_ms",
+    "rss_kib",
+)
+METRIC_STATUSES = frozenset({"measured", "not_run", "error", "not_applicable"})
+RATE_METRICS = frozenset({"detection", "false_positive_rate", "accuracy"})
+DATASET_SCOPE_KEYS = ("samples", "black", "white")
+
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+_PUBLIC_0WAF_REPOS = frozenset({"0waf", "waf-bench", "0waf-site"})
+_FORBIDDEN_0WAF_RE = re.compile(
+    r"(?:https?://)?(?:github\.com|raw\.githubusercontent\.com|api\.github\.com/repos)"
+    r"[/:]0waf[/:]([A-Za-z0-9_.-]+)",
+    re.IGNORECASE,
+)
+_PRIVATE_REPO_RE = re.compile(
+    r"(?:https?://)?(?:github\.com|raw\.githubusercontent\.com|api\.github\.com/repos)"
+    r"[/:]0waf[/:](libwaf|waf-rule-manager)(?![A-Za-z0-9_-])",
+    re.IGNORECASE,
+)
+
+
+class ReportIncompleteError(ValueError):
+    """Raised when a site-importable entry is requested for an incomplete report."""
+
+
+@dataclass
+class ValidationResult:
+    errors: list[str] = field(default_factory=list)
+    incomplete: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    complete: bool = False
+
+    @property
+    def valid(self) -> bool:
+        return not self.errors
+
+    def ok(self, *, require_complete: bool = True) -> bool:
+        if self.errors:
+            return False
+        return self.complete if require_complete else True
+
+
+def is_plain_dict(value: Any) -> bool:
+    return isinstance(value, dict)
+
+
+def is_nonempty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def is_valid_date(value: Any) -> bool:
+    if not isinstance(value, str) or not _DATE_RE.fullmatch(value):
+        return False
+    try:
+        parsed = _dt.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return parsed.isoformat() == value
+
+
+def is_iso_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = _dt.datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
+def is_safe_report_path(value: Any) -> bool:
+    if not is_nonempty_str(value):
+        return False
+    if value.startswith("/") or "\\" in value:
+        return False
+    if _SCHEME_RE.match(value):
+        return False
+    if _CONTROL_RE.search(value):
+        return False
+    segments = value.split("/")
+    return all(segment not in {"", ".", ".."} for segment in segments)
+
+
+def validate_report_url(value: Any) -> str | None:
+    if not is_nonempty_str(value):
+        return "must be a non-empty HTTPS URL"
+    try:
+        parsed = urllib.parse.urlsplit(value)
+    except ValueError:
+        return "is not a valid URL"
+    if parsed.scheme != "https" or not parsed.hostname:
+        return "must use https://"
+    host = parsed.hostname.lower()
+    if (
+        host in {"localhost", "0.0.0.0", "::1"}
+        or host.endswith(".local")
+        or host.endswith(".internal")
+        or host.startswith("127.")
+    ):
+        return "must point to a public host, not a local or internal address"
+    return None
+
+
+def find_forbidden_urls(text: str) -> list[str]:
+    """Mirror the site's public-boundary check for private 0waf repos."""
+
+    findings: list[str] = []
+    seen: set[str] = set()
+    for match in _FORBIDDEN_0WAF_RE.finditer(text):
+        repo = match.group(1).rstrip(".").removesuffix(".git")
+        if repo.lower() not in _PUBLIC_0WAF_REPOS:
+            key = match.group(0)
+            if key not in seen:
+                seen.add(key)
+                findings.append(key)
+    for match in _PRIVATE_REPO_RE.finditer(text):
+        key = match.group(0)
+        if key not in seen:
+            seen.add(key)
+            findings.append(key)
+    return findings
+
+
+def walk_strings(value: Any, path: str = "") -> Iterable[tuple[str, str]]:
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            child = f"{path}[{index}]" if path else f"[{index}]"
+            yield from walk_strings(item, child)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            child = f"{path}.{key}" if path else str(key)
+            yield from walk_strings(item, child)
+
+
+def _is_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _is_nonnegative_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _check_sha256(value: Any) -> bool:
+    return is_sha256(value)
+
+
+def _requires_value(
+    value: Any,
+    label: str,
+    *,
+    errors: list[str],
+    incomplete: list[str],
+    exact: bool = False,
+    digest: bool = False,
+) -> bool:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        incomplete.append(f"{label} is missing")
+        return False
+    if digest:
+        if not is_digest(value):
+            errors.append(f"{label} must be a SHA-256 digest: {value!r}")
+            return False
+        return True
+    if not isinstance(value, str):
+        errors.append(f"{label} must be a string: {value!r}")
+        return False
+    if exact and not is_exact_version(value):
+        errors.append(f"{label} must be an exact version: {value!r}")
+        return False
+    return True
+
+
+def _validate_source(
+    source: Any,
+    label: str,
+    errors: list[str],
+    incomplete: list[str],
+) -> None:
+    if source is None:
+        incomplete.append(f"{label} is missing")
+        return
+    if not isinstance(source, dict):
+        errors.append(f"{label} must be an object")
+        return
+    for key in ("kind", "reference"):
+        _requires_value(
+            source.get(key),
+            f"{label}.{key}",
+            errors=errors,
+            incomplete=incomplete,
+        )
+    if not any(
+        is_nonempty_str(source.get(key))
+        for key in ("reference", "url", "file_name")
+    ):
+        incomplete.append(f"{label} has no source reference/url/file_name")
+    resolved_at = source.get("resolved_at")
+    if resolved_at is None:
+        incomplete.append(f"{label}.resolved_at is missing")
+    elif not is_iso_timestamp(resolved_at):
+        errors.append(f"{label}.resolved_at must be an ISO-8601 timestamp")
+    if source.get("url") is not None:
+        raw_url = source.get("url")
+        if not is_nonempty_str(raw_url):
+            errors.append(f"{label}.url must be a non-empty URL string")
+        else:
+            try:
+                parsed = urllib.parse.urlsplit(raw_url)
+            except ValueError:
+                parsed = None
+            if (
+                parsed is None
+                or parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+            ):
+                errors.append(f"{label}.url must be an http(s) URL")
+    if source.get("sha256") is not None and not _check_sha256(source.get("sha256")):
+        errors.append(f"{label}.sha256 must be a 64-character hex SHA-256")
+    if source.get("size_bytes") is not None and not _is_nonnegative_int(
+        source.get("size_bytes")
+    ):
+        errors.append(f"{label}.size_bytes must be a non-negative integer")
+
+
+def _validate_image_record(
+    record: Any,
+    label: str,
+    errors: list[str],
+    incomplete: list[str],
+    *,
+    require_version: bool = True,
+    require_role: bool = False,
+    require_repo_tags: bool = False,
+) -> None:
+    if not isinstance(record, dict):
+        errors.append(f"{label} must be an object")
+        return
+    _requires_value(
+        record.get("ref"),
+        f"{label}.ref",
+        errors=errors,
+        incomplete=incomplete,
+    )
+    _requires_value(
+        record.get("image_id"),
+        f"{label}.image_id",
+        errors=errors,
+        incomplete=incomplete,
+        digest=True,
+    )
+    _requires_value(
+        record.get("digest"),
+        f"{label}.digest",
+        errors=errors,
+        incomplete=incomplete,
+        digest=True,
+    )
+    if require_version:
+        _requires_value(
+            record.get("version"),
+            f"{label}.version",
+            errors=errors,
+            incomplete=incomplete,
+            exact=True,
+        )
+    elif record.get("version") is not None:
+        _requires_value(
+            record.get("version"),
+            f"{label}.version",
+            errors=errors,
+            incomplete=incomplete,
+            exact=True,
+        )
+    if require_role:
+        _requires_value(
+            record.get("role"),
+            f"{label}.role",
+            errors=errors,
+            incomplete=incomplete,
+        )
+    if require_repo_tags:
+        tags = record.get("repo_tags")
+        if not isinstance(tags, list) or not tags or not all(
+            is_nonempty_str(tag) for tag in tags
+        ):
+            if tags is None:
+                incomplete.append(f"{label}.repo_tags is missing")
+            else:
+                errors.append(f"{label}.repo_tags must be a non-empty string array")
+
+
+def _validate_rules(
+    rules: Any,
+    label: str,
+    errors: list[str],
+    incomplete: list[str],
+    *,
+    require_sha256: bool = False,
+) -> None:
+    if rules is None:
+        incomplete.append(f"{label} is missing")
+        return
+    if not isinstance(rules, dict):
+        errors.append(f"{label} must be an object")
+        return
+    _requires_value(
+        rules.get("source"),
+        f"{label}.source",
+        errors=errors,
+        incomplete=incomplete,
+    )
+    _requires_value(
+        rules.get("version"),
+        f"{label}.version",
+        errors=errors,
+        incomplete=incomplete,
+        exact=True,
+    )
+    sha = rules.get("sha256")
+    if require_sha256:
+        _requires_value(
+            sha,
+            f"{label}.sha256",
+            errors=errors,
+            incomplete=incomplete,
+            digest=False,
+        )
+        if sha is not None and not _check_sha256(sha):
+            errors.append(f"{label}.sha256 must be a 64-character hex SHA-256")
+    elif sha is not None and not _check_sha256(sha):
+        errors.append(f"{label}.sha256 must be a 64-character hex SHA-256")
+    if rules.get("count") is not None and not _is_nonnegative_int(rules.get("count")):
+        errors.append(f"{label}.count must be a non-negative integer")
+
+
+def _validate_target(
+    target: Any,
+    index: int,
+    errors: list[str],
+    incomplete: list[str],
+    *,
+    ruleset_sha: str | None = None,
+) -> str | None:
+    label = f"targets[{index}]"
+    if not isinstance(target, dict):
+        errors.append(f"{label} must be an object")
+        return None
+    name = target.get("name")
+    if not is_nonempty_str(name):
+        errors.append(f"{label}.name must be a non-empty string")
+        return None
+    if name not in TARGET_ORDER:
+        errors.append(
+            f"{label}.name must be one of {', '.join(TARGET_ORDER)}; got {name!r}"
+        )
+        return None
+    expected_site = TARGET_TO_SITE[name]
+    site_target = target.get("site_target")
+    if site_target != expected_site:
+        errors.append(
+            f"{label}.site_target must be {expected_site!r} for target {name!r}"
+        )
+    _requires_value(
+        target.get("product"),
+        f"{label}.product",
+        errors=errors,
+        incomplete=incomplete,
+    )
+    _requires_value(
+        target.get("version"),
+        f"{label}.version",
+        errors=errors,
+        incomplete=incomplete,
+        exact=True,
+    )
+    _requires_value(
+        target.get("digest"),
+        f"{label}.digest",
+        errors=errors,
+        incomplete=incomplete,
+        digest=True,
+    )
+    _validate_source(target.get("source"), f"{label}.source", errors, incomplete)
+    resolved_at = target.get("resolved_at")
+    if resolved_at is None:
+        src_resolved = (
+            target.get("source", {}).get("resolved_at")
+            if isinstance(target.get("source"), dict)
+            else None
+        )
+        if src_resolved is None:
+            incomplete.append(f"{label}.resolved_at is missing")
+        elif not is_iso_timestamp(src_resolved):
+            errors.append(f"{label}.source.resolved_at must be ISO-8601")
+    elif not is_iso_timestamp(resolved_at):
+        errors.append(f"{label}.resolved_at must be an ISO-8601 timestamp")
+
+    evidence = target.get("version_evidence")
+    if not isinstance(evidence, list):
+        if evidence is None:
+            incomplete.append(f"{label}.version_evidence is missing")
+        else:
+            errors.append(f"{label}.version_evidence must be an array")
+    elif not evidence:
+        incomplete.append(f"{label}.version_evidence is missing")
+    elif not all(is_nonempty_str(item) for item in evidence):
+        errors.append(f"{label}.version_evidence items must be non-empty strings")
+
+    missing_evidence = target.get("missing_evidence")
+    if missing_evidence is not None:
+        if not isinstance(missing_evidence, list):
+            errors.append(f"{label}.missing_evidence must be an array")
+        elif missing_evidence:
+            for item in missing_evidence:
+                incomplete.append(
+                    f"{label} missing evidence: {item if isinstance(item, str) else item!r}"
+                )
+
+    resident = target.get("resident")
+    if not isinstance(resident, dict):
+        if resident is None:
+            incomplete.append(f"{label}.resident is missing")
+        else:
+            errors.append(f"{label}.resident must be an object")
+        resident = {}
+    _requires_value(
+        resident.get("name"),
+        f"{label}.resident.name",
+        errors=errors,
+        incomplete=incomplete,
+    )
+    _requires_value(
+        resident.get("version"),
+        f"{label}.resident.version",
+        errors=errors,
+        incomplete=incomplete,
+        exact=True,
+    )
+
+    _validate_rules(
+        target.get("rules"),
+        f"{label}.rules",
+        errors,
+        incomplete,
+        require_sha256=(name == "0waf"),
+    )
+
+    if name in {"0waf", "nginx-modsecurity"}:
+        image = target.get("image")
+        if image is None:
+            incomplete.append(f"{label}.image is missing")
+        else:
+            _validate_image_record(
+                image,
+                f"{label}.image",
+                errors,
+                incomplete,
+                require_version=False,
+            )
+    elif name == "safeline":
+        images = target.get("images")
+        if images is None:
+            incomplete.append(f"{label}.images is missing")
+        elif not isinstance(images, list):
+            errors.append(f"{label}.images must be an array")
+        elif not images:
+            incomplete.append(f"{label}.images is missing")
+        else:
+            for image_index, record in enumerate(images):
+                _validate_image_record(
+                    record,
+                    f"{label}.images[{image_index}]",
+                    errors,
+                    incomplete,
+                    require_version=True,
+                    require_role=True,
+                )
+            if target.get("image") is not None:
+                _validate_image_record(
+                    target.get("image"),
+                    f"{label}.image",
+                    errors,
+                    incomplete,
+                    require_version=True,
+                    require_role=True,
+                )
+    elif name == "baota-aawaf":
+        packages = target.get("packages")
+        if not isinstance(packages, dict):
+            if packages is None:
+                incomplete.append(f"{label}.packages is missing")
+            else:
+                errors.append(f"{label}.packages must be an object")
+            packages = {}
+        for package_name in ("cloudwaf", "images"):
+            package = packages.get(package_name)
+            pkg_label = f"{label}.packages.{package_name}"
+            if not isinstance(package, dict):
+                if package is None:
+                    incomplete.append(f"{pkg_label} is missing")
+                else:
+                    errors.append(f"{pkg_label} must be an object")
+                continue
+            _requires_value(
+                package.get("sha256"),
+                f"{pkg_label}.sha256",
+                errors=errors,
+                incomplete=incomplete,
+            )
+            if package.get("sha256") is not None and not _check_sha256(
+                package.get("sha256")
+            ):
+                errors.append(f"{pkg_label}.sha256 must be 64 hex characters")
+            _validate_source(
+                package, f"{pkg_label}", errors, incomplete
+            )
+        cloudwaf_pkg = packages.get("cloudwaf")
+        if isinstance(cloudwaf_pkg, dict) and is_digest(target.get("digest")):
+            target_sha = str(target["digest"]).split(":", 1)[-1].lower()
+            if is_sha256(cloudwaf_pkg.get("sha256")):
+                if target_sha != str(cloudwaf_pkg["sha256"]).lower():
+                    errors.append(
+                        f"{label}.digest must match packages.cloudwaf.sha256"
+                    )
+        version_file = target.get("version_file")
+        if not isinstance(version_file, dict):
+            incomplete.append(f"{label}.version_file is missing")
+        else:
+            _requires_value(
+                version_file.get("path"),
+                f"{label}.version_file.path",
+                errors=errors,
+                incomplete=incomplete,
+            )
+            _requires_value(
+                version_file.get("value"),
+                f"{label}.version_file.value",
+                errors=errors,
+                incomplete=incomplete,
+                exact=True,
+            )
+            if (
+                is_exact_version(version_file.get("value"))
+                and is_exact_version(target.get("version"))
+                and version_file["value"].strip() != str(target["version"]).strip()
+            ):
+                errors.append(
+                    f"{label}.version must match version_file.value"
+                )
+        images = target.get("images")
+        if images is None:
+            incomplete.append(f"{label}.images is missing")
+        elif not isinstance(images, list):
+            errors.append(f"{label}.images must be an array")
+        elif not images:
+            incomplete.append(f"{label}.images is missing")
+        else:
+            for image_index, record in enumerate(images):
+                _validate_image_record(
+                    record,
+                    f"{label}.images[{image_index}]",
+                    errors,
+                    incomplete,
+                    require_version=False,
+                    require_repo_tags=True,
+                )
+
+    rules = target.get("rules")
+    if (
+        name == "0waf"
+        and isinstance(rules, dict)
+        and ruleset_sha
+        and is_sha256(rules.get("sha256"))
+        and str(rules["sha256"]).lower() != ruleset_sha.lower()
+    ):
+        errors.append(
+            f"{label}.rules.sha256 must match the top-level ruleset.sha256"
+        )
+    if name == "nginx-modsecurity" and isinstance(rules, dict):
+        count = rules.get("count")
+        if count is None:
+            incomplete.append(f"{label}.rules.count is missing")
+        elif not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+            errors.append(f"{label}.rules.count must be a positive integer")
+        if not is_nonempty_str(resident.get("version")):
+            incomplete.append(f"{label}.resident.version is missing")
+    return name
+
+
+def _validate_ruleset(
+    ruleset: Any,
+    errors: list[str],
+    incomplete: list[str],
+) -> str | None:
+    if not isinstance(ruleset, dict):
+        if ruleset is None:
+            incomplete.append("ruleset is missing")
+        else:
+            errors.append("ruleset must be an object")
+        return None
+    _requires_value(
+        ruleset.get("source"),
+        "ruleset.source",
+        errors=errors,
+        incomplete=incomplete,
+    )
+    _requires_value(
+        ruleset.get("version"),
+        "ruleset.version",
+        errors=errors,
+        incomplete=incomplete,
+        exact=True,
+    )
+    sha = ruleset.get("sha256")
+    if sha is None:
+        incomplete.append("ruleset.sha256 is missing")
+        return None
+    if not is_sha256(sha):
+        errors.append("ruleset.sha256 must be a 64-character hex SHA-256")
+        return None
+    return str(sha).lower()
+
+
+def _validate_scope(
+    scope: Any,
+    label: str,
+    errors: list[str],
+    incomplete: list[str],
+) -> tuple[int, int, int] | None:
+    if not isinstance(scope, dict):
+        if scope is None:
+            incomplete.append(f"{label} is missing")
+        else:
+            errors.append(f"{label} must be an object")
+        return None
+    values: list[int] = []
+    for key in DATASET_SCOPE_KEYS:
+        value = scope.get(key)
+        if value is None:
+            incomplete.append(f"{label}.{key} is missing")
+            return None
+        if not _is_nonnegative_int(value):
+            errors.append(f"{label}.{key} must be a non-negative integer")
+            return None
+        values.append(value)
+    samples, black, white = values
+    if samples != black + white:
+        errors.append(
+            f"{label}.samples must equal black + white ({samples} != {black + white})"
+        )
+    if samples <= 0:
+        errors.append(f"{label}.samples must be positive")
+    return samples, black, white
+
+
+def _validate_dataset(
+    dataset: Any,
+    label: str,
+    errors: list[str],
+    incomplete: list[str],
+) -> tuple[str, str, str] | None:
+    if not isinstance(dataset, dict):
+        errors.append(f"{label} must be an object")
+        return None
+    name = dataset.get("name")
+    if not is_nonempty_str(name):
+        incomplete.append(f"{label}.name is missing")
+        name = ""
+    _requires_value(
+        dataset.get("version"),
+        f"{label}.version",
+        errors=errors,
+        incomplete=incomplete,
+        exact=True,
+    )
+    _requires_value(
+        dataset.get("source"),
+        f"{label}.source",
+        errors=errors,
+        incomplete=incomplete,
+    )
+    sha = dataset.get("sha256")
+    if sha is None:
+        incomplete.append(f"{label}.sha256 is missing")
+    elif not _check_sha256(sha):
+        errors.append(f"{label}.sha256 must be a 64-character hex SHA-256")
+    samples = dataset.get("samples")
+    if samples is None:
+        incomplete.append(f"{label}.samples is missing")
+    elif not _is_nonnegative_int(samples) or samples <= 0:
+        errors.append(f"{label}.samples must be a positive integer")
+    scopes = dataset.get("scopes")
+    if not isinstance(scopes, dict):
+        if scopes is None:
+            incomplete.append(f"{label}.scopes is missing")
+        else:
+            errors.append(f"{label}.scopes must be an object")
+        return None
+    full = _validate_scope(
+        scopes.get("full"), f"{label}.scopes.full", errors, incomplete
+    )
+    effective = _validate_scope(
+        scopes.get("effective"), f"{label}.scopes.effective", errors, incomplete
+    )
+    if full and effective:
+        if effective[0] > full[0]:
+            errors.append(
+                f"{label}.scopes.effective.samples cannot exceed full samples"
+            )
+        if effective[1] > full[1] or effective[2] > full[2]:
+            errors.append(
+                f"{label}.scopes.effective black/white cannot exceed full counts"
+            )
+        if isinstance(samples, int) and not isinstance(samples, bool) and samples != full[0]:
+            errors.append(
+                f"{label}.samples must match scopes.full.samples"
+            )
+    if is_nonempty_str(dataset.get("version")) and is_nonempty_str(dataset.get("source")):
+        return str(name), str(dataset["version"]).strip(), str(dataset["sha256"]).lower() if _check_sha256(dataset.get("sha256")) else ""
+    return None
+
+
+def _validate_environment(
+    environment: Any,
+    errors: list[str],
+    incomplete: list[str],
+) -> None:
+    if not isinstance(environment, dict):
+        if environment is None:
+            incomplete.append("environment is missing")
+        else:
+            errors.append("environment must be an object")
+        return
+    for key in REQUIRED_ENVIRONMENT_KEYS:
+        value = environment.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            incomplete.append(f"environment.{key} is missing")
+            continue
+        if not isinstance(value, str):
+            errors.append(f"environment.{key} must be a string")
+            continue
+        if value.strip().lower() in {
+            "latest",
+            "unknown",
+            "tbd",
+            "todo",
+            "n/a",
+            "na",
+            "placeholder",
+        }:
+            errors.append(f"environment.{key} cannot be {value!r}")
+
+
+def _validate_metrics(
+    metrics: Any,
+    errors: list[str],
+    incomplete: list[str],
+) -> None:
+    if not isinstance(metrics, dict):
+        if metrics is None:
+            incomplete.append("metrics is missing")
+        else:
+            errors.append("metrics must be an object keyed by target name")
+        return
+    for target_name in TARGET_ORDER:
+        target_metrics = metrics.get(target_name)
+        label = f"metrics.{target_name}"
+        if target_metrics is None:
+            incomplete.append(f"{label} is missing")
+            continue
+        if not isinstance(target_metrics, dict):
+            errors.append(f"{label} must be an object")
+            continue
+        for metric_name in REQUIRED_METRICS:
+            metric = target_metrics.get(metric_name)
+            metric_label = f"{label}.{metric_name}"
+            if metric is None:
+                incomplete.append(f"{metric_label} is missing")
+                continue
+            if not isinstance(metric, dict):
+                errors.append(f"{metric_label} must be an object with status/value")
+                continue
+            status = metric.get("status")
+            if status not in METRIC_STATUSES:
+                errors.append(
+                    f"{metric_label}.status must be one of "
+                    + ", ".join(sorted(METRIC_STATUSES))
+                )
+                continue
+            value = metric.get("value")
+            if status != "measured":
+                if value is not None:
+                    errors.append(
+                        f"{metric_label}.value must be null when status={status}"
+                    )
+                reason = metric.get("reason") or metric.get("note")
+                if status in {"not_run", "error"} and not is_nonempty_str(reason):
+                    errors.append(
+                        f"{metric_label}.reason is required when status={status}"
+                    )
+                incomplete.append(f"{metric_label} is {status}")
+                continue
+            if metric_name in RATE_METRICS:
+                if not _is_number(value) or not (0.0 <= float(value) <= 1.0):
+                    errors.append(
+                        f"{metric_label}.value must be a finite fraction in [0, 1]"
+                    )
+            elif metric_name == "rps":
+                if not _is_number(value) or float(value) <= 0:
+                    errors.append(
+                        f"{metric_label}.value must be a positive finite number"
+                    )
+            elif metric_name == "rss_kib":
+                if not _is_number(value) or float(value) <= 0:
+                    errors.append(
+                        f"{metric_label}.value must be a positive finite number"
+                    )
+            elif metric_name == "latency_ms":
+                if not isinstance(value, dict):
+                    errors.append(
+                        f"{metric_label}.value must be an object with mean/p50/p95/p99"
+                    )
+                else:
+                    for key in ("mean", "p50", "p95", "p99"):
+                        item = value.get(key)
+                        if not _is_number(item) or float(item) < 0:
+                            errors.append(
+                                f"{metric_label}.value.{key} must be a finite non-negative number"
+                            )
+
+
+def _validate_provenance_and_hashes(
+    provenance: Any,
+    hashes: Any,
+    ruleset_sha: str | None,
+    dataset_hashes: list[tuple[str, str]],
+    errors: list[str],
+    incomplete: list[str],
+) -> None:
+    if not isinstance(provenance, dict):
+        if provenance is None:
+            incomplete.append("provenance is missing")
+        else:
+            errors.append("provenance must be an object")
+        provenance = {}
+    _requires_value(
+        provenance.get("tool"),
+        "provenance.tool",
+        errors=errors,
+        incomplete=incomplete,
+    )
+    command = provenance.get("command")
+    if command is None:
+        incomplete.append("provenance.command is missing")
+    elif isinstance(command, list):
+        if not command or not all(is_nonempty_str(item) for item in command):
+            errors.append("provenance.command must be a non-empty string array")
+    elif not is_nonempty_str(command):
+        errors.append("provenance.command must be a string or string array")
+    inputs = provenance.get("inputs")
+    if inputs is None:
+        incomplete.append("provenance.inputs is missing")
+    elif not isinstance(inputs, list):
+        errors.append("provenance.inputs must be an array")
+    elif not inputs:
+        incomplete.append("provenance.inputs is missing")
+    else:
+        for index, item in enumerate(inputs):
+            item_label = f"provenance.inputs[{index}]"
+            if not isinstance(item, dict):
+                errors.append(f"{item_label} must be an object")
+                continue
+            _requires_value(
+                item.get("kind"),
+                f"{item_label}.kind",
+                errors=errors,
+                incomplete=incomplete,
+            )
+            if not any(
+                is_nonempty_str(item.get(key))
+                for key in ("path", "source", "reference", "name")
+            ):
+                incomplete.append(f"{item_label}.path/source is missing")
+            _requires_value(
+                item.get("sha256"),
+                f"{item_label}.sha256",
+                errors=errors,
+                incomplete=incomplete,
+            )
+            if item.get("sha256") is not None and not _check_sha256(item.get("sha256")):
+                errors.append(f"{item_label}.sha256 must be 64 hex characters")
+
+    if not isinstance(hashes, dict):
+        if hashes is None:
+            incomplete.append("hashes is missing")
+        else:
+            errors.append("hashes must be an object")
+        hashes = {}
+    hash_ruleset = hashes.get("ruleset")
+    if hash_ruleset is None:
+        incomplete.append("hashes.ruleset is missing")
+    elif not _check_sha256(hash_ruleset):
+        errors.append("hashes.ruleset must be 64 hex characters")
+    elif ruleset_sha and str(hash_ruleset).lower() != ruleset_sha.lower():
+        errors.append("hashes.ruleset must match ruleset.sha256")
+
+    hash_datasets = hashes.get("datasets")
+    if hash_datasets is None:
+        incomplete.append("hashes.datasets is missing")
+    elif not isinstance(hash_datasets, list):
+        errors.append("hashes.datasets must be an array")
+    elif not hash_datasets:
+        incomplete.append("hashes.datasets is missing")
+    else:
+        for index, item in enumerate(hash_datasets):
+            item_label = f"hashes.datasets[{index}]"
+            if not isinstance(item, dict):
+                errors.append(f"{item_label} must be an object")
+                continue
+            _requires_value(
+                item.get("name") or item.get("id"),
+                f"{item_label}.name",
+                errors=errors,
+                incomplete=incomplete,
+            )
+            sha = item.get("sha256")
+            if sha is None:
+                incomplete.append(f"{item_label}.sha256 is missing")
+            elif not _check_sha256(sha):
+                errors.append(f"{item_label}.sha256 must be 64 hex characters")
+        for name, sha in dataset_hashes:
+            if not sha:
+                continue
+            matched = any(
+                isinstance(item, dict)
+                and _check_sha256(item.get("sha256"))
+                and str(item.get("sha256")).lower() == sha.lower()
+                for item in hash_datasets
+            )
+            if not matched:
+                errors.append(
+                    f"hashes.datasets must include {name!r} with sha256 {sha}"
+                )
+
+    raw_results = hashes.get("raw_results")
+    if raw_results is None:
+        incomplete.append("hashes.raw_results is missing")
+    elif not isinstance(raw_results, list):
+        errors.append("hashes.raw_results must be an array")
+    elif not raw_results:
+        incomplete.append("hashes.raw_results is missing")
+    else:
+        for index, item in enumerate(raw_results):
+            item_label = f"hashes.raw_results[{index}]"
+            if not isinstance(item, dict):
+                errors.append(f"{item_label} must be an object")
+                continue
+            if not is_safe_report_path(item.get("path")):
+                errors.append(
+                    f"{item_label}.path must be a safe relative path"
+                )
+            sha = item.get("sha256")
+            if sha is None:
+                incomplete.append(f"{item_label}.sha256 is missing")
+            elif not _check_sha256(sha):
+                errors.append(f"{item_label}.sha256 must be 64 hex characters")
+
+
+def _analyze_summary(summary: Any) -> tuple[list[str], list[str], list[str], dict[str, Any]]:
+    errors: list[str] = []
+    incomplete: list[str] = []
+    warnings: list[str] = []
+    details: dict[str, Any] = {
+        "required_targets": list(TARGET_ORDER),
+        "present_targets": [],
+        "missing_targets": [],
+        "missing_evidence": [],
+        "missing_metrics": [],
+    }
+    if not isinstance(summary, dict):
+        errors.append("summary root must be a JSON object")
+        return errors, incomplete, warnings, details
+    if summary.get("schema_version") != SCHEMA_VERSION:
+        errors.append(
+            f"schema_version must be {SCHEMA_VERSION}"
+        )
+    if summary.get("kind") is not None and summary.get("kind") != REPORT_KIND:
+        errors.append(f"kind must be {REPORT_KIND!r}")
+    run_id = summary.get("run_id")
+    if not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id):
+        errors.append(
+            "run_id must be 3-128 characters of letters, digits, dot, underscore, or hyphen"
+        )
+    if not is_valid_date(summary.get("date")):
+        errors.append("date must be a valid YYYY-MM-DD date")
+    if summary.get("generated_at") is not None and not is_iso_timestamp(
+        summary.get("generated_at")
+    ):
+        errors.append("generated_at must be an ISO-8601 timestamp")
+
+    _validate_environment(summary.get("environment"), errors, incomplete)
+    ruleset_sha = _validate_ruleset(summary.get("ruleset"), errors, incomplete)
+
+    targets = summary.get("targets")
+    seen_targets: set[str] = set()
+    if not isinstance(targets, list):
+        if targets is None:
+            incomplete.append("targets is missing")
+        else:
+            errors.append("targets must be an array")
+        targets = []
+    for index, target in enumerate(targets):
+        name = _validate_target(
+            target,
+            index,
+            errors,
+            incomplete,
+            ruleset_sha=ruleset_sha,
+        )
+        if name is None:
+            continue
+        if name in seen_targets:
+            errors.append(f"targets[{index}].name duplicates {name!r}")
+        seen_targets.add(name)
+    details["present_targets"] = [
+        name for name in TARGET_ORDER if name in seen_targets
+    ]
+    details["missing_targets"] = [
+        name for name in TARGET_ORDER if name not in seen_targets
+    ]
+    for name in details["missing_targets"]:
+        incomplete.append(f"missing required target: {name}")
+
+    datasets = summary.get("datasets")
+    dataset_hashes: list[tuple[str, str]] = []
+    blazehttp_found = False
+    if datasets is None:
+        incomplete.append("datasets is missing")
+    elif not isinstance(datasets, list):
+        errors.append("datasets must be an array")
+    elif not datasets:
+        incomplete.append("datasets is missing")
+    else:
+        for index, dataset in enumerate(datasets):
+            record = _validate_dataset(
+                dataset, f"datasets[{index}]", errors, incomplete
+            )
+            if record is None:
+                continue
+            dataset_name, _, dataset_sha = record
+            if dataset_sha:
+                dataset_hashes.append((dataset_name, dataset_sha))
+            if "blazehttp" in dataset_name.lower():
+                blazehttp_found = True
+    if not blazehttp_found:
+        incomplete.append("datasets must include BlazeHTTP")
+
+    _validate_metrics(summary.get("metrics"), errors, incomplete)
+    _validate_provenance_and_hashes(
+        summary.get("provenance"),
+        summary.get("hashes"),
+        ruleset_sha,
+        dataset_hashes,
+        errors,
+        incomplete,
+    )
+
+    for path, text in walk_strings(summary):
+        for finding in find_forbidden_urls(text):
+            errors.append(
+                f"{path}: references a private/non-public 0waf repository: {finding}"
+            )
+    # Keep completeness detail arrays aligned with the human-readable reasons.
+    details["missing_evidence"] = [
+        reason
+        for reason in incomplete
+        if not reason.startswith("metrics.")
+        and not reason.startswith("missing required target:")
+    ]
+    details["missing_metrics"] = [
+        reason for reason in incomplete if reason.startswith("metrics.")
+    ]
+    return errors, incomplete, warnings, details
+
+
+def compute_completeness(summary: Any) -> dict[str, Any]:
+    errors, incomplete, _, details = _analyze_summary(summary)
+    result = dict(details)
+    result["complete"] = not errors and not incomplete
+    return result
+
+
+def analyze_summary(summary: Any) -> ValidationResult:
+    """Validate report structure and evidence without checking status labels."""
+
+    errors, incomplete, warnings, _ = _analyze_summary(summary)
+    return ValidationResult(
+        errors=errors,
+        incomplete=incomplete,
+        warnings=warnings,
+        complete=not errors and not incomplete,
+    )
+
+
+def validate_summary(summary: Any) -> ValidationResult:
+    errors, incomplete, warnings, details = _analyze_summary(summary)
+    computed_complete = not errors and not incomplete
+    if isinstance(summary, dict):
+        status = summary.get("status")
+        claimed = summary.get("complete")
+        if status not in {"complete", "partial"}:
+            errors.append("status must be 'complete' or 'partial'")
+        if not isinstance(claimed, bool):
+            errors.append("complete must be a boolean")
+        completeness = summary.get("completeness")
+        if completeness is not None:
+            if not isinstance(completeness, dict):
+                errors.append("completeness must be an object")
+            elif completeness.get("complete") is not computed_complete:
+                errors.append(
+                    "completeness.complete does not match the computed completeness"
+                )
+            else:
+                required = completeness.get("required_targets")
+                if required is not None and required != list(TARGET_ORDER):
+                    errors.append(
+                        "completeness.required_targets must list the four targets in order"
+                    )
+        if not computed_complete:
+            if status == "complete" or claimed is True:
+                errors.append(
+                    "report claims complete but required target/version evidence "
+                    "or metrics are missing"
+                )
+                errors.extend(f"incomplete: {reason}" for reason in incomplete)
+        elif status != "complete" or claimed is not True:
+            errors.append(
+                "report meets all completeness requirements but is not marked complete"
+            )
+    complete = not errors and not incomplete
+    return ValidationResult(
+        errors=errors,
+        incomplete=incomplete,
+        warnings=warnings,
+        complete=complete,
+    )
+
+
+def _validate_manifest_file_entry(
+    entry: Any,
+    label: str,
+    errors: list[str],
+    *,
+    bundle_dir: Any = None,
+) -> None:
+    if not isinstance(entry, dict):
+        errors.append(f"{label} must be an object")
+        return
+    path = entry.get("path")
+    if not is_safe_report_path(path):
+        errors.append(f"{label}.path must be a safe relative path")
+        return
+    sha = entry.get("sha256")
+    if not _check_sha256(sha):
+        errors.append(f"{label}.sha256 must be 64 hex characters")
+    size = entry.get("size_bytes")
+    if not _is_nonnegative_int(size):
+        errors.append(f"{label}.size_bytes must be a non-negative integer")
+    if bundle_dir is not None:
+        from pathlib import Path
+
+        target = Path(bundle_dir) / str(path)
+        if not target.is_file():
+            errors.append(f"{label}: file does not exist: {path}")
+            return
+        data = target.read_bytes()
+        actual_sha = sha256_bytes(data)
+        if _check_sha256(sha) and actual_sha != str(sha).lower():
+            errors.append(
+                f"{label}.sha256 does not match {path} ({actual_sha})"
+            )
+        if _is_nonnegative_int(size) and len(data) != size:
+            errors.append(
+                f"{label}.size_bytes does not match {path} ({len(data)})"
+            )
+
+
+def validate_manifest(
+    manifest: Any,
+    *,
+    summary: Any = None,
+    bundle_dir: Any = None,
+) -> ValidationResult:
+    errors: list[str] = []
+    if not isinstance(manifest, dict):
+        return ValidationResult(
+            errors=["manifest root must be a JSON object"],
+            complete=False,
+        )
+    if manifest.get("schema_version") != SCHEMA_VERSION:
+        errors.append(f"manifest.schema_version must be {SCHEMA_VERSION}")
+    if manifest.get("kind") != MANIFEST_KIND:
+        errors.append(f"manifest.kind must be {MANIFEST_KIND!r}")
+    for key in ("run_id", "date"):
+        if not is_nonempty_str(manifest.get(key)):
+            errors.append(f"manifest.{key} must be a non-empty string")
+    if manifest.get("status") not in {"complete", "partial"}:
+        errors.append("manifest.status must be 'complete' or 'partial'")
+    if not isinstance(manifest.get("complete"), bool):
+        errors.append("manifest.complete must be a boolean")
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        errors.append("manifest.files must be an object")
+        files = {}
+    for key in ("summary", "report_md"):
+        if key not in files:
+            errors.append(f"manifest.files.{key} is missing")
+        else:
+            _validate_manifest_file_entry(
+                files.get(key),
+                f"manifest.files.{key}",
+                errors,
+                bundle_dir=bundle_dir,
+            )
+    if files.get("site_entry") is not None:
+        _validate_manifest_file_entry(
+            files.get("site_entry"),
+            "manifest.files.site_entry",
+            errors,
+            bundle_dir=bundle_dir,
+        )
+        if manifest.get("complete") is not True:
+            errors.append("manifest.files.site_entry is only valid for complete reports")
+    if summary is not None and isinstance(summary, dict):
+        for key in ("run_id", "date", "status", "complete"):
+            if manifest.get(key) != summary.get(key):
+                errors.append(
+                    f"manifest.{key} must match summary.{key}"
+                )
+        if manifest.get("complete") is True and summary.get("complete") is not True:
+            errors.append("manifest cannot be complete when summary is partial")
+    return ValidationResult(
+        errors=errors,
+        incomplete=[],
+        complete=bool(manifest.get("complete")) and not errors,
+    )
+
+
+def validate_site_index(data: Any) -> list[str]:
+    """Validate the site import array with the same rules as 0waf-site."""
+
+    errors: list[str] = []
+    if not isinstance(data, list):
+        return ["reports root value must be an array"]
+    seen_ids: set[str] = set()
+    required_targets = list(SITE_TARGET_ORDER)
+    for index, report in enumerate(data):
+        label = f"reports[{index}]"
+        if not isinstance(report, dict):
+            errors.append(f"{label}: must be an object")
+            continue
+        report_id = report.get("id")
+        if not is_nonempty_str(report_id):
+            errors.append(f"{label}.id: must be a non-empty string")
+        elif report_id.strip() in seen_ids:
+            errors.append(f"{label}.id: duplicate id {report_id!r}")
+        else:
+            seen_ids.add(report_id.strip())
+        if not is_valid_date(report.get("date")):
+            errors.append(f"{label}.date: must be a valid YYYY-MM-DD date")
+        has_path = "reportPath" in report
+        has_url = "reportUrl" in report
+        if not has_path and not has_url:
+            errors.append(
+                f"{label}: at least one of reportPath or reportUrl is required"
+            )
+        if has_path and not is_safe_report_path(report.get("reportPath")):
+            errors.append(f"{label}.reportPath: must be a safe relative path")
+        if has_url:
+            url_error = validate_report_url(report.get("reportUrl"))
+            if url_error:
+                errors.append(f"{label}.reportUrl: {url_error}")
+
+        versions = report.get("versions")
+        if not isinstance(versions, list):
+            errors.append(
+                f"{label}.versions: must be an array with all four targets"
+            )
+        else:
+            if len(versions) != len(required_targets):
+                errors.append(
+                    f"{label}.versions: must contain exactly {len(required_targets)} "
+                    f"targets ({', '.join(required_targets)})"
+                )
+            seen_targets: set[str] = set()
+            for version_index, version in enumerate(versions):
+                version_label = f"{label}.versions[{version_index}]"
+                if not isinstance(version, dict):
+                    errors.append(f"{version_label}: must be an object")
+                    continue
+                target = version.get("target")
+                if not isinstance(target, str) or target not in required_targets:
+                    errors.append(
+                        f"{version_label}.target: must be one of "
+                        + ", ".join(required_targets)
+                    )
+                elif target in seen_targets:
+                    errors.append(
+                        f"{version_label}.target: duplicate target {target!r}"
+                    )
+                else:
+                    seen_targets.add(target)
+                if not is_nonempty_str(version.get("name")):
+                    errors.append(f"{version_label}.name: must be non-empty")
+                if not is_exact_version(version.get("version")):
+                    errors.append(
+                        f"{version_label}.version: must be an exact non-empty version"
+                    )
+                if not is_digest(version.get("digest")):
+                    errors.append(
+                        f"{version_label}.digest: must be a SHA-256 digest"
+                    )
+            missing = [
+                target for target in required_targets if target not in seen_targets
+            ]
+            if missing:
+                errors.append(
+                    f"{label}.versions: missing target(s): {', '.join(missing)}"
+                )
+
+        ruleset = report.get("ruleset")
+        if not isinstance(ruleset, dict):
+            errors.append(
+                f"{label}.ruleset: must be an object with source, version, and sha256"
+            )
+        else:
+            for key in ("source", "version"):
+                if not is_nonempty_str(ruleset.get(key)):
+                    errors.append(
+                        f"{label}.ruleset.{key}: must be a non-empty string"
+                    )
+            if not is_sha256(ruleset.get("sha256")):
+                errors.append(
+                    f"{label}.ruleset.sha256: must be a 64-character hex SHA-256"
+                )
+        environment = report.get("environment")
+        if not isinstance(environment, dict):
+            errors.append(
+                f"{label}.environment: must be an object with host environment fields"
+            )
+        else:
+            for key in SITE_ENVIRONMENT_KEYS:
+                if not is_nonempty_str(environment.get(key)):
+                    errors.append(
+                        f"{label}.environment.{key}: must be a non-empty string"
+                    )
+        if not is_sha256(report.get("sha256")):
+            errors.append(
+                f"{label}.sha256: must be a 64-character hex SHA-256"
+            )
+        for path, text in walk_strings(report, label):
+            for finding in find_forbidden_urls(text):
+                errors.append(
+                    f"{path}: references private/non-public 0waf repository: {finding}"
+                )
+    return errors
+
+
+def build_site_entry(
+    summary: Any,
+    summary_sha256: str,
+    *,
+    report_path: str,
+) -> dict[str, Any]:
+    """Map a complete summary to one 0waf-site reports.json entry."""
+
+    result = validate_summary(summary)
+    if not result.complete:
+        raise ReportIncompleteError(
+            "cannot build a site import entry from an incomplete report: "
+            + "; ".join(result.errors + result.incomplete)
+        )
+    if not is_sha256(summary_sha256):
+        raise ValueError("summary_sha256 must be 64 hex characters")
+    if not is_safe_report_path(report_path):
+        raise ValueError("report_path must be a safe relative path")
+    assert isinstance(summary, dict)
+    targets_by_name = {
+        target["name"]: target for target in summary["targets"]
+    }
+    versions: list[dict[str, Any]] = []
+    for site_target in SITE_TARGET_ORDER:
+        target_id = next(
+            name for name, mapped in TARGET_TO_SITE.items() if mapped == site_target
+        )
+        target = targets_by_name[target_id]
+        versions.append(
+            {
+                "target": site_target,
+                "name": target["product"].strip(),
+                "version": target["version"].strip(),
+                "digest": target["digest"].strip(),
+            }
+        )
+    environment = summary["environment"]
+    ruleset = summary["ruleset"]
+    entry = {
+        "id": summary["run_id"].strip(),
+        "date": summary["date"],
+        "reportPath": report_path,
+        "versions": versions,
+        "ruleset": {
+            "source": str(ruleset["source"]).strip(),
+            "version": str(ruleset["version"]).strip(),
+            "sha256": str(ruleset["sha256"]).lower(),
+        },
+        "environment": {
+            key: str(environment[key]).strip() for key in SITE_ENVIRONMENT_KEYS
+        },
+        "sha256": summary_sha256.lower(),
+    }
+    errors = validate_site_index([entry])
+    if errors:
+        raise ValueError(
+            "generated site entry failed validation: " + "; ".join(errors)
+        )
+    return entry

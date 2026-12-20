@@ -1,0 +1,49 @@
+{
+  "sites": [
+    {
+      "id": "site_waf",
+      "mode": "enforce",
+      "fail_mode": "open",
+      "block_level": "low",
+      "rules": [],
+      "policy": {
+        "schema_version": 1,
+        "mode": "enforce",
+        "fail_mode": "open",
+        "allowlist": {
+          "enabled": false
+        },
+        "http": {
+          "enabled": false
+        },
+        "exceptions": {
+          "enabled": false
+        },
+        "geo": {
+          "enabled": false
+        },
+        "cc": {
+          "enabled": false
+        },
+        "waf": {
+          "common": {
+            "enabled": true,
+            "block_level": "low"
+          },
+          "vuln": {
+            "enabled": true,
+            "rule_overrides": {}
+          },
+          "body": {
+            "mode": "stream",
+            "window_bytes": 65536,
+            "overlap_bytes": 4096,
+            "stream_limit": 16777216,
+            "stream_forward": false,
+            "overflow": "block"
+          }
+        }
+      }
+    }
+  ]
+}

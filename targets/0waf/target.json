@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "name": "0waf",
+  "site_target": "0waf",
+  "product": "0waf",
+  "status": "adapter-ready",
+  "summary": "NGINX module inside the public 0waf appliance image using an external rules catalog; the latest public image is resolved on every online run and exactly recorded.",
+  "version_resolution": {
+    "strategy": "latest-public-image",
+    "latest": true,
+    "default_ref": "0waf/0waf:latest",
+    "rolling": true,
+    "override_env": "WAF_BENCH_0WAF_IMAGE",
+    "offline_override": "Set WAF_BENCH_0WAF_IMAGE to a locally available pinned tag or digest, or pass --image/--offline.",
+    "record_via": "docker image inspect after pull/inspect; record image ID, repo digest (or image ID fallback with digest_kind), architecture, and created time",
+    "version_evidence": [
+      "OCI labels org.opencontainers.image.version, 0waf.version, or io.0waf.version",
+      "Image probe files /app/version, /etc/waf/version, /usr/share/libwaf/contract.json",
+      "Explicit non-floating image tag when an override pins a version",
+      "If a floating image has no version evidence, the report remains partial instead of inventing a version"
+    ]
+  },
+  "image": {
+    "default_ref": "0waf/0waf:latest",
+    "override_env": "WAF_BENCH_0WAF_IMAGE",
+    "local_build_allowed": false,
+    "rolling": true,
+    "record_via": "docker image inspect",
+    "recorded_fields": [
+      "image",
+      "image_id",
+      "digest",
+      "digest_kind",
+      "repo_digests",
+      "architecture",
+      "created"
+    ]
+  },
+  "tools": {
+    "wafd_path": "/usr/local/bin/wafd",
+    "waf_pack_check": {
+      "default_image": "0waf/libwaf-tools:v0.1.0",
+      "image_override_env": "WAF_BENCH_LIBWAF_TOOLS_IMAGE",
+      "path_in_image": "/usr/local/bin/waf-pack-check",
+      "direct_env": "WAF_PACK_CHECK_BIN",
+      "tools_dir_env": "LIBWAF_TOOLS_DIR"
+    }
+  },
+  "rules": {
+    "bundled": false,
+    "external": true,
+    "required_for_complete_report": true,
+    "env": "WAF_BENCH_RULES",
+    "source_env": "WAF_BENCH_RULES_SOURCE",
+    "cli_flag": "--rules",
+    "usage": "Passed to wafd pack --rules inside the 0waf image; formal reports record the rules source, version, count when available, and SHA-256. No rules are bundled or committed."
+  },
+  "fixtures": {
+    "blazehttp_policy": "targets/0waf/fixtures/policy.json",
+    "performance_policy_generator": "harness/policy.py"
+  },
+  "lifecycle": {
+    "module": "harness/adapters/zero_waf.py",
+    "cli": "scripts/targetctl.py",
+    "methods": [
+      "resolve",
+      "prepare",
+      "start",
+      "stop",
+      "cleanup",
+      "status"
+    ],
+    "single_target_guard": "Only one target may be active at a time via the persistent active-target lease.",
+    "benchmark_entrypoints": [
+      "scripts/bench-blazehttp.py",
+      "scripts/bench-performance.py"
+    ]
+  },
+  "host_requirements": {
+    "os": "linux",
+    "architecture": "amd64",
+    "docker": true,
+    "procfs": true,
+    "network": "Required to pull floating images unless an offline image override is provided.",
+    "ports": "Loopback target and upstream ports are allocated at runtime; 8080, 8443, and 18080 are avoided by the harness.",
+    "resources": "Docker daemon with enough disk for the 0waf image and a temporary Pack build workspace; /proc must expose NGINX worker RSS/CPU counters.",
+    "sources": "Public 0waf image, external rules catalog, optional waf-pack-check executable or tool image, and BlazeHTTP corpus for the BlazeHTTP measurement."
+  },
+  "prepare": [
+    "Resolve the 0waf appliance image reference (default latest) and inspect it with Docker to record image ID and digest.",
+    "Resolve the external rules catalog from --rules or WAF_BENCH_RULES and record source, version, and SHA-256.",
+    "Resolve waf-pack-check from WAF_PACK_CHECK_BIN, LIBWAF_TOOLS_DIR, or the tool image.",
+    "Generate the policy fixture and build the Pack in a temporary mounted directory using /usr/local/bin/wafd pack --policy ... --rules ... --out ... .",
+    "For a live benchmark, run scripts/bench-blazehttp.py or scripts/bench-performance.py, which create and remove their temporary workspaces automatically."
+  ],
+  "cleanup": [
+    "Stop and remove benchmark containers.",
+    "Remove the temporary workspace with generated policies, Packs, configs, and raw results.",
+    "Do not remove shared pulled images."
+  ],
+  "version_fields": [
+    "targets[].version",
+    "targets[].digest",
+    "targets[].image.image_id",
+    "targets[].image.repo_digests",
+    "targets[].resident.version",
+    "targets[].rules.source",
+    "targets[].rules.version",
+    "targets[].rules.sha256",
+    "ruleset.source",
+    "ruleset.version",
+    "ruleset.sha256"
+  ],
+  "known_limits": [
+    "Live measurements require Docker, the 0waf image, external rules, and a corpus; unit tests run without Docker or network.",
+    "A floating 0waf image without version labels or version files cannot produce a complete report until an exact version is visible in the image or pinned by override.",
+    "Real four-target benchmark numbers are not generated by this repository stage and must be produced on a self-hosted workstation."
+  ],
+  "todo": [
+    "Run live four-target measurements on a self-hosted workstation and submit audited sanitized reports.",
+    "Keep the public 0waf image OCI version metadata populated so latest-image runs resolve an exact version without manual pinning."
+  ]
+}

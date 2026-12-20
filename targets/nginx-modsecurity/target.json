@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "name": "nginx-modsecurity",
+  "site_target": "modsecurity",
+  "product": "ModSecurity + OWASP CRS",
+  "status": "adapter-ready",
+  "summary": "ModSecurity with OWASP Core Rule Set from the official owasp/modsecurity-crs nginx rolling image; image digest, ModSecurity version, CRS version, and rule count are probed from the resolved image.",
+  "version_resolution": {
+    "strategy": "official-image-latest",
+    "latest": true,
+    "default_ref": "owasp/modsecurity-crs:nginx",
+    "rolling": true,
+    "override_env": "WAF_BENCH_MODSECURITY_IMAGE",
+    "offline_override": "Set WAF_BENCH_MODSECURITY_IMAGE to a locally available pinned tag/digest and pass --offline.",
+    "version_evidence": [
+      "Docker inspect records the actual image ID, repo digest (or image ID fallback), architecture, and creation time.",
+      "The nginx rolling image is refreshed on online runs; an explicit pinned override is inspected locally.",
+      "A read-only no-network container probe reads the CRS version from /opt/owasp-crs/crs-setup.conf, ModSecurity version from libmodsecurity.so.X.Y.Z, nginx version, and rule count/IDs from /opt/owasp-crs/rules.",
+      "Missing probe values leave the target partial rather than inventing a version."
+    ]
+  },
+  "image": {
+    "default_ref": "owasp/modsecurity-crs:nginx",
+    "override_env": "WAF_BENCH_MODSECURITY_IMAGE",
+    "local_build_allowed": false,
+    "rolling": true,
+    "redistributed": false
+  },
+  "rules": {
+    "bundled": true,
+    "external": false,
+    "source": "OWASP CRS bundled in the official owasp/modsecurity-crs image (/opt/owasp-crs/rules)",
+    "version_source": "/opt/owasp-crs/crs-setup.conf",
+    "count_source": "Unique rule IDs and active *.conf files under /opt/owasp-crs/rules",
+    "redistributed": false
+  },
+  "lifecycle": {
+    "module": "harness/adapters/modsecurity.py",
+    "cli": "scripts/targetctl.py",
+    "methods": [
+      "resolve",
+      "prepare",
+      "start",
+      "stop",
+      "cleanup",
+      "status"
+    ],
+    "single_target_guard": true,
+    "config_workflow": "The official image bundles CRS and reads proxy/ModSecurity settings from environment variables (PORT, SSL_PORT, BACKEND, SERVER_NAME, MODSEC_RULE_ENGINE, BLOCKING_PARANOIA, ANOMALY_INBOUND, ANOMALY_OUTBOUND). The adapter writes a launch metadata file with the selected ports/upstream and starts the container with those settings.",
+    "submission_workflow": "After a real benchmark run, collect the raw replay/performance results and target evidence, then run tools/generate_report.py. Never hand-write benchmark metrics."
+  },
+  "host_requirements": {
+    "os": "linux",
+    "architecture": "amd64",
+    "docker": true,
+    "network": "Required to pull the rolling official image unless an offline pinned image override is supplied.",
+    "ports": "Host network: the adapter allocates loopback target/SSL/upstream ports by default (or accepts explicit --target-port, --ssl-port, --upstream-port).",
+    "resources": "Enough disk for the owasp/modsecurity-crs image; outbound network to reach the upstream server passed via BACKEND (a disposable loopback Go upstream in the benchmark).",
+    "sources": "Official Docker image owasp/modsecurity-crs (nginx variant)."
+  },
+  "prepare": [
+    "Resolve the rolling official owasp/modsecurity-crs nginx image (or a pinned/offline override) and inspect its image ID and repo digest.",
+    "Probe CRS version, ModSecurity version, nginx version, active rule file count, and unique rule ID count inside a no-network disposable container.",
+    "Write launch metadata with chosen target/SSL/upstream ports and ModSecurity environment settings under the external runtime directory.",
+    "Before measurement, ensure the disposable upstream is listening on the configured BACKEND address."
+  ],
+  "cleanup": [
+    "Stop and remove the adapter-owned ModSecurity container.",
+    "Remove the external runtime directory with generated launch metadata.",
+    "Leave shared pulled images intact; never commit images or CRS rule files."
+  ],
+  "version_fields": [
+    "targets[].version",
+    "targets[].digest",
+    "targets[].image.image_id",
+    "targets[].resident.version",
+    "targets[].resident.nginx_version",
+    "targets[].rules.version",
+    "targets[].rules.count"
+  ],
+  "known_limits": [
+    "The official nginx tag is a rolling tag; the adapter resolves the current image and records its exact digest/versions, but a report is reproducible only from that recorded digest.",
+    "Live Docker startup and real benchmark runs are pending self-hosted workstation execution.",
+    "Rules bundled in the image are not copied into this repository and no separate CRS rule hash is computed by the adapter.",
+    "Real benchmark numbers are not present in this repository stage."
+  ],
+  "todo": [
+    "Run a live nginx-modsecurity container with the disposable upstream and verify required environment settings on a workstation.",
+    "Optionally add a deterministic CRS rules tree hash to the probe output.",
+    "Produce an audited, sanitized four-target report."
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0waf/waf-bench/schema/site-index.schema.json",
+  "title": "waf-bench to 0waf-site benchmark index array",
+  "description": "Compatible with 0waf-site src/data/benchmarks/reports.json and scripts/validate-benchmarks.mjs.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "id",
+      "date",
+      "versions",
+      "ruleset",
+      "environment",
+      "sha256"
+    ],
+    "properties": {
+      "id": { "type": "string", "minLength": 1 },
+      "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+      "reportPath": { "type": "string", "minLength": 1 },
+      "reportUrl": { "type": "string", "format": "uri" },
+      "versions": {
+        "type": "array",
+        "minItems": 4,
+        "maxItems": 4,
+        "items": {
+          "type": "object",
+          "required": ["target", "name", "version", "digest"],
+          "properties": {
+            "target": { "enum": ["0waf", "safeline", "aawaf", "modsecurity"] },
+            "name": { "type": "string", "minLength": 1 },
+            "version": { "type": "string", "minLength": 1 },
+            "digest": {
+              "type": "string",
+              "pattern": "^(?:sha256:)?[a-fA-F0-9]{64}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "ruleset": {
+        "type": "object",
+        "required": ["source", "version", "sha256"],
+        "properties": {
+          "source": { "type": "string", "minLength": 1 },
+          "version": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" }
+        },
+        "additionalProperties": true
+      },
+      "environment": {
+        "type": "object",
+        "required": ["host", "cpu", "memory", "kernel", "docker", "cpuset"],
+        "properties": {
+          "host": { "type": "string", "minLength": 1 },
+          "cpu": { "type": "string", "minLength": 1 },
+          "memory": { "type": "string", "minLength": 1 },
+          "kernel": { "type": "string", "minLength": 1 },
+          "docker": { "type": "string", "minLength": 1 },
+          "cpuset": { "type": "string", "minLength": 1 }
+        },
+        "additionalProperties": true
+      },
+      "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" }
+    },
+    "anyOf": [
+      { "required": ["reportPath"] },
+      { "required": ["reportUrl"] }
+    ],
+    "additionalProperties": true
+  }
+}

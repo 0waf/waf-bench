@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "name": "baota-aawaf",
+  "site_target": "aawaf",
+  "product": "宝塔 aaWAF",
+  "status": "adapter-ready",
+  "summary": "Baota aaWAF resolved from the official public cloudwaf and MySQL/OpenResty packages; package hashes, .ver files, and embedded image IDs are recorded without committing or redistributing packages.",
+  "version_resolution": {
+    "strategy": "official-package-latest",
+    "latest": true,
+    "defaults": {
+      "cloudwaf_url": "https://download.bt.cn/cloudwaf/package/cloudwaf-latest.tar.gz",
+      "images_url": "https://download.bt.cn/cloudwaf/package/btwaf_mysql_openresty-latest.tar.gz"
+    },
+    "overrides": {
+      "cloudwaf_url_env": "WAF_BENCH_AAWAF_CLOUDWAF_URL",
+      "images_url_env": "WAF_BENCH_AAWAF_IMAGES_URL",
+      "cloudwaf_package_env": "WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE",
+      "images_package_env": "WAF_BENCH_AAWAF_IMAGES_PACKAGE",
+      "cache_dir_env": "WAF_BENCH_AAWAF_CACHE_DIR"
+    },
+    "package_layout": {
+      "version_file": "console/.ver",
+      "engine_version_file": "nginx/conf.d/waf/version",
+      "image_archives": "Nested *.tar archives inside the images package, each containing a Docker/OCI manifest.json"
+    },
+    "version_evidence": [
+      "SHA-256 of cloudwaf-latest.tar.gz and btwaf_mysql_openresty-latest.tar.gz computed from downloaded/cached bytes.",
+      "Read console/.ver from the cloudwaf program archive; record nginx/conf.d/waf/version when present.",
+      "For each nested image archive, parse manifest.json and the referenced config blob; verify the config SHA-256 and record the image ID and repo tags."
+    ]
+  },
+  "image": {
+    "redistributed": false,
+    "local_build_allowed": false,
+    "archive_members": [
+      "btwaf-openresty:latest.tar",
+      "btwaf-mysql:latest.tar"
+    ],
+    "note": "Members are discovered dynamically from the official package; repo tags and image IDs are recorded from archive manifests."
+  },
+  "lifecycle": {
+    "module": "harness/adapters/aawaf.py",
+    "cli": "scripts/targetctl.py",
+    "methods": [
+      "resolve",
+      "prepare",
+      "start",
+      "stop",
+      "cleanup",
+      "status"
+    ],
+    "single_target_guard": true,
+    "steps": {
+      "resolve": "Download latest packages to cache (or use local overrides/offline cache), compute SHA-256, parse .ver and nested image manifests.",
+      "prepare": "Resolve packages and safely extract the cloudwaf tree and nested image tars into an external runtime workspace; create runtime directories.",
+      "start": "docker load nested image tars, start the MySQL and OpenResty containers with external runtime mounts, and record container names.",
+      "stop": "Remove the adapter-owned containers and release the single-target lease.",
+      "cleanup": "Stop containers, remove the external runtime workspace, and preserve downloaded package cache unless removed manually.",
+      "status": "Report lease, state, ports, containers, and resolved version/hash evidence."
+    }
+  },
+  "host_requirements": {
+    "os": "linux",
+    "architecture": "amd64",
+    "docker": true,
+    "network": "Required to download the two official packages unless local package paths or an offline cache are supplied.",
+    "ports": [
+      "Host network for OpenResty: default proxy 80/tcp and 443/tcp",
+      "Management console: 8379/tcp by default",
+      "MySQL: loopback-published port (configurable; default allocated locally)"
+    ],
+    "resources": "Approximately 1.5 GiB for cached/extracted packages plus loaded images; at least 2 GiB RAM; writable external runtime directory for MySQL/OpenResty data and logs.",
+    "cache": "Downloads go to the git-ignored .data/cache/baota-aawaf directory (or WAF_BENCH_AAWAF_CACHE_DIR/--cache-dir outside tracked repository files)."
+  },
+  "prepare": [
+    "Resolve both official package URLs or local package overrides. Online runs refresh latest packages into the local cache.",
+    "Compute and record SHA-256 and size for both archives; read console/.ver and the bundled WAF version file.",
+    "Parse each nested image tar manifest.json, verify the config blob digest, and record image IDs and repo tags.",
+    "Safely extract the cloudwaf program tree and nested image tars into an external runtime workspace (reject path traversal and symlinks escaping the target).",
+    "Create MySQL and OpenResty runtime directories outside the repository for the live start step.",
+    "Before measurement, configure an aaWAF protected site/upstream through the console/API; automated site bootstrap is a documented workstation step."
+  ],
+  "cleanup": [
+    "Stop and remove the adapters' OpenResty and MySQL containers.",
+    "Remove the external extracted runtime workspace and generated secrets.",
+    "Do not delete the shared package cache by default; remove .data/cache/baota-aawaf manually when disk cleanup is desired.",
+    "Do not redistribute or commit downloaded packages, extracted trees, images, or rules."
+  ],
+  "version_fields": [
+    "targets[].version",
+    "targets[].digest",
+    "targets[].packages.cloudwaf.sha256",
+    "targets[].packages.images.sha256",
+    "targets[].version_file.value",
+    "targets[].images[].image_id",
+    "targets[].images[].repo_tags",
+    "targets[].resident.version",
+    "targets[].rules.version"
+  ],
+  "known_limits": [
+    "The two official package downloads total hundreds of megabytes; unit tests build tiny temporary archives and never access the network.",
+    "Live deployment has not yet been validated end-to-end on a workstation; container paths, site configuration, and console bootstrap remain to be verified against the official package.",
+    "Host-network ports 80/443/8379 may conflict with other services.",
+    "Real benchmark numbers are not present in this repository stage."
+  ],
+  "todo": [
+    "Validate the extracted archive layout and container start/stop workflow on a self-hosted workstation.",
+    "Document and verify aaWAF site bootstrap and benchmark routing.",
+    "Produce an audited, sanitized four-target report."
+  ]
+}
