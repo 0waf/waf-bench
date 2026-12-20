@@ -1,31 +1,31 @@
 {
   "schema_version": 1,
   "kind": "waf-bench-report-manifest",
-  "run_id": "four-target-20261220-081245",
+  "run_id": "2026-12-20-four-target",
   "date": "2026-12-20",
   "status": "complete",
   "complete": true,
   "files": {
     "summary": {
       "path": "summary.json",
-      "sha256": "5eeb2eddfac7d1d0b92d4cc9da9024ad855cb93a71d146576cc7874a90363a24",
-      "size_bytes": 42519
+      "sha256": "ce1d5051920b2c99a43a54f6f225dcd18d4b978b99184b27ec0571e58bc453e0",
+      "size_bytes": 58108
     },
     "report_md": {
       "path": "report.md",
-      "sha256": "6a568cdc050df9d36bde2945d5b939461d18e6c37c252e3e2b5d0ecfac39100c",
-      "size_bytes": 9773
+      "sha256": "337c3ef03eda6608e68ecefbde895797130e89bb0330a08b194826b676fceac1",
+      "size_bytes": 11952
     },
     "site_entry": {
       "path": "site-entry.json",
-      "sha256": "9396b7ab52f6fcd8a4284c8e70d039a8d93f9fb1a1d069fdde5936bfb80af4e5",
-      "size_bytes": 7320
+      "sha256": "6e631159479cf57b8cb9edd00aca13221ae939f4ea0cf44ad1a1c1143934158b",
+      "size_bytes": 25793
     }
   },
   "generator": {
     "tool": "waf-bench",
     "script": "tools/generate_report.py",
-    "generated_at": "2026-12-20T08:26:21Z",
+    "generated_at": "2026-12-20T09:23:51Z",
     "command": [
       "python3",
       "scripts/bench-four-targets.py"
@@ -42,19 +42,35 @@
     "raw_results": [
       {
         "path": "raw-results/0waf.json",
-        "sha256": "7784626b5d31c0e14f438542c3ac3b8167e84e1d3d7bdb1d66aef3734cd91bb1"
+        "sha256": "4a36016b48642f15f45aff476b7ffb0a5f1a737bfe53b63ff475fa74c4d12a60"
+      },
+      {
+        "path": "raw-results/0waf-synthetic.json",
+        "sha256": "a4d2b42008fd967ac6036de2f68e5fdc7acba04e9b6686082809606507085f80"
       },
       {
         "path": "raw-results/safeline.json",
-        "sha256": "ab074c8d67928b201d44998c46319110b0d08d672cc2b6d23761580fa9bd4704"
+        "sha256": "7ba0f4ff2bd4bcb382177b46d4d5f57e549ca9efbad0e2b2290b03907d1c3321"
+      },
+      {
+        "path": "raw-results/safeline-synthetic.json",
+        "sha256": "eda343c79e656d36cef64fa6e941ce720c1bba36e271aea369c432fd16e9436d"
       },
       {
         "path": "raw-results/baota-aawaf.json",
-        "sha256": "8d4a31b289ff460223945f8971ba961cac24c5d491b48ab73e43f73dee47164d"
+        "sha256": "6817068d9f1e897fb75a185568cae0f83094893cfb6fa1ed06469f62174b27b0"
+      },
+      {
+        "path": "raw-results/baota-aawaf-synthetic.json",
+        "sha256": "6064b00d9be8f7534d3da23b6fedf826b555c9c69234913c5ed48086ad471684"
       },
       {
         "path": "raw-results/nginx-modsecurity.json",
-        "sha256": "586fe52351bb8de49f0f585dbe17c2142708e7459c41102786f779ee484bcd9f"
+        "sha256": "41f6f39152a5fa86025ef4235579a22d95136f6ea1fc7293fe84e612d0239ba2"
+      },
+      {
+        "path": "raw-results/nginx-modsecurity-synthetic.json",
+        "sha256": "3f1d7839af602d6efe3f50796c0caea700588c464db3dbbe41cfe2a0d8c3773e"
       }
     ]
   }

@@ -55,17 +55,22 @@ Upstream release versions are not hardcoded in manifests or adapters.
   upstream; direct baseline/allow/block smoke checks validate that traffic
   reaches the WAF before corpus/performance measurement.
 - All four targets use the same pinned `worker_processes` value
-  (`--nginx-workers`, default 8). The suite records observed worker process
-  counts in report provenance. CPU affinity/cpuset limits alone are not used
-  to control Nginx `worker_processes auto`, because these Nginx/Tengine/
-  OpenResty images count online host CPUs rather than the container cpuset.
-- Benchmark configurations normalize `client_body_buffer_size` to `20m` for
-  0waf, SafeLine CE, aaWAF, ModSecurity, and the native Nginx baseline. Without
-  this normalization, Nginx's default 16 KiB client body buffer causes 64 KiB
-  and larger bodies to spill to temp files, adding a fixed latency that
-  dominates the 64 KiB synthetic scenario and differs across products' package
-  defaults (aaWAF ships a 10 MiB buffer). This is a benchmark profile, not a
-  product default recommendation.
+  (`--nginx-workers`, default 8). The suite observes worker process counts
+  after start, aborts the run if the count cannot be read or differs from the
+  configured value, and records the observed counts in report provenance.
+  CPU affinity/cpuset limits alone are not used to control Nginx
+  `worker_processes auto`, because these Nginx/Tengine/OpenResty images count
+  online host CPUs rather than the container cpuset.
+- Benchmark configurations normalize `client_body_buffer_size` to `20m`,
+  `client_header_buffer_size` to `8k`, and `large_client_header_buffers` to
+  `4 64k` for 0waf, SafeLine CE, aaWAF, ModSecurity, and the native Nginx
+  baseline. Without body-buffer normalization, Nginx's default 16 KiB client
+  body buffer causes 64 KiB and larger bodies to spill to temp files, adding a
+  fixed latency that dominates the 64 KiB synthetic scenario and differs
+  across products' package defaults (aaWAF ships a 10 MiB buffer). Without
+  header-buffer normalization, products with different package header limits
+  reject different corpus requests before reaching detection logic. This is a
+  benchmark profile, not a product default recommendation.
 - Upstream keep-alive pools of 128 connections are used for 0waf, aaWAF,
   ModSecurity, and native Nginx in the benchmark profile. SafeLine uses its
   packaged detector/upstream path.
@@ -76,6 +81,27 @@ Upstream release versions are not hardcoded in manifests or adapters.
   and comparable across targets. Detection rules themselves are unchanged.
 - Results are machine-specific descriptive baselines, not an SLO or general
   product ranking.
+
+## Synthetic GET/POST scenarios
+
+The live suite runs five `loadgen` scenarios by default (`--no-synthetic`
+disables them): `benign_get` (`GET /`, expects 200), `attack_get` (SQL
+injection GET, expects 403 for WAF targets and 200 for the native Nginx
+baseline, which has no WAF), and `body_4k_allow`, `body_64k_allow`, and
+`body_1m_allow` (benign `application/x-www-form-urlencoded` POST bodies of
+4 KiB, 64 KiB, and 1 MiB, expecting 200). By default all targets use 64
+concurrent keep-alive connections, a 2-second warmup per target, and a
+10-second run per scenario; `--synthetic-concurrency`,
+`--synthetic-warmup`, `--synthetic-duration`, and `--synthetic-timeout`
+override these values.
+
+Each scenario records requests per second, elapsed seconds, total/completed/
+error request counts, HTTP status counts, and latency mean/p50/p95/p99 for all
+four targets. Peak RSS is sampled across all synthetic scenarios. The
+normalized record is stored in `summary.json` as `synthetic` and pinned by a
+canonical JSON `sha256`; individual raw scenario files are retained outside
+the repository (for example with `--raw-dir`) and their SHA-256 hashes are
+recorded in `synthetic.rawResults`.
 
 ## Environment capture
 
@@ -103,8 +129,13 @@ third-party secrets must not appear in reviewed reports.
   metric are treated as non-blocks, so unresolved malicious samples count as
   misses rather than passes. Valid-response-only figures may be reported as a
   secondary view but must not replace the conservative metric silently.
+- **No-WAF native baseline**: native Nginx forwards both benign and attack
+  requests, so its recorded detection rate is 0% and its accuracy equals the
+  white-sample share. It is a throughput/latency/memory reference, not a
+  protection-capability result.
 
-No corpus data or real benchmark numbers are committed in this stage.
+No corpus data is committed to this repository. Reviewed, sanitized formal
+reports under `reports/` contain measurements from real runs only.
 
 ## Performance metrics
 

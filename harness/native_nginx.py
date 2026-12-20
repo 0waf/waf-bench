@@ -27,7 +27,6 @@ from .adapters.base import (
     env_value,
     image_evidence,
     is_exact_version,
-    sha256_file,
     source_record,
     utc_now,
 )
@@ -36,6 +35,7 @@ from .net import allocate_ports
 from .proc import run_command
 from .report import collect_environment, write_report_bundle
 from .runtime import http_request
+from .synthetic import run_scenarios
 
 SCRIPT = "bench-native-nginx.py"
 DEFAULT_IMAGE = "nginx:1.30.6"
@@ -58,14 +58,6 @@ _FORBIDDEN_PORTS = (8080, 8443, 18080)
 _UPSTREAM_MARKER = b"upstream-ok"
 _NGINX_VERSION_RE = re.compile(r"nginx/([0-9]+(?:\.[0-9]+)+)")
 
-SYNTHETIC_SCENARIOS: tuple[tuple[str, str, str, str | None, int, str | None], ...] = (
-    ("benign_get", "GET", "/", None, 200, None),
-    ("attack_get", "GET", "/?id=1%27%20or%201=1--", None, 200, None),
-    ("body_4k_allow", "POST", "/", "4k", 200, "application/x-www-form-urlencoded"),
-    ("body_64k_allow", "POST", "/", "64k", 200, "application/x-www-form-urlencoded"),
-    ("body_1m_allow", "POST", "/", "1m", 200, "application/x-www-form-urlencoded"),
-)
-
 
 @dataclass
 class NativeSettings:
@@ -82,6 +74,7 @@ class NativeSettings:
     synthetic_warmup: str = DEFAULT_SYNTHETIC_WARMUP
     synthetic_duration: str = DEFAULT_SYNTHETIC_DURATION
     synthetic_timeout: str = DEFAULT_SYNTHETIC_TIMEOUT
+    raw_dir: Path | None = None
     origin: str = DEFAULT_ORIGIN
     offline: bool = False
     require: bool = False
@@ -332,186 +325,6 @@ def wait_for_native_nginx(
         )
 
 
-def _prepare_synthetic_bodies(directory: Path) -> dict[str, Path]:
-    directory.mkdir(parents=True, exist_ok=True)
-    sizes = {
-        "4k": 4 * 1024,
-        "64k": 64 * 1024,
-        "1m": 1024 * 1024,
-    }
-    paths: dict[str, Path] = {}
-    prefix = b"field="
-    for key, size in sizes.items():
-        if size < len(prefix):
-            raise PerfFailure(f"synthetic body size too small: {size}")
-        payload = prefix + b"a" * (size - len(prefix))
-        path = directory / f"body_{key}.bin"
-        path.write_bytes(payload)
-        os.chmod(path, 0o600)
-        paths[key] = path
-    return paths
-
-
-def _run_loadgen(
-    binary: Path,
-    *,
-    name: str,
-    url: str,
-    method: str,
-    concurrency: int,
-    duration: str,
-    timeout: str,
-    body_path: Path | None = None,
-    content_type: str | None = None,
-    expected_status: int | None = None,
-    expected_errors: int = 0,
-) -> dict[str, Any]:
-    args: list[Any] = [
-        binary,
-        "--name",
-        name,
-        "--url",
-        url,
-        "--method",
-        method,
-        "--concurrency",
-        str(concurrency),
-        "--duration",
-        duration,
-        "--timeout",
-        timeout,
-    ]
-    if body_path is not None:
-        args += ["--body-file", str(body_path)]
-    if content_type:
-        args += ["--header", f"Content-Type: {content_type}"]
-    result = run_command(args, timeout=240)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip()[-800:]
-        raise PerfFailure(
-            f"loadgen failed for {name} (exit {result.returncode})"
-            + (f": {detail}" if detail else "")
-        )
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise PerfFailure(f"loadgen returned invalid JSON for {name}: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise PerfFailure(f"loadgen returned a non-object for {name}")
-    error_count = payload.get("error_count")
-    if not isinstance(error_count, int) or error_count != expected_errors:
-        raise PerfFailure(
-            f"loadgen {name} reported error_count={error_count!r}, "
-            f"expected {expected_errors}"
-        )
-    if expected_status is not None:
-        status_counts = payload.get("status_counts")
-        if not isinstance(status_counts, dict):
-            raise PerfFailure(f"loadgen {name} returned no status_counts")
-        if str(expected_status) not in status_counts:
-            raise PerfFailure(
-                f"loadgen {name} did not observe expected HTTP {expected_status}: "
-                f"{status_counts}"
-            )
-    return payload
-
-
-def _normalize_synthetic_result(payload: dict[str, Any]) -> dict[str, Any]:
-    latency = payload.get("latency_ms")
-    if not isinstance(latency, dict):
-        raise PerfFailure("loadgen result is missing latency_ms")
-    normalized = {
-        "requests_per_sec": payload.get("requests_per_sec"),
-        "elapsed_seconds": payload.get("elapsed_seconds"),
-        "total_requests": payload.get("total_requests"),
-        "completed_requests": payload.get("completed_requests"),
-        "error_count": payload.get("error_count"),
-        "status_counts": payload.get("status_counts"),
-        "latency_ms": {
-            key: latency.get(key)
-            for key in ("mean", "p50", "p95", "p99")
-        },
-    }
-    if payload.get("attempts_per_sec") is not None:
-        normalized["attempts_per_sec"] = payload.get("attempts_per_sec")
-    return normalized
-
-
-def run_synthetic(
-    *,
-    loadgen: Path,
-    container: str,
-    base_url: str,
-    work_dir: Path,
-    date: str,
-    concurrency: int,
-    warmup: str,
-    duration: str,
-    timeout: str,
-    nginx_workers: int,
-    environment: dict[str, Any],
-) -> tuple[dict[str, Any], str]:
-    bodies = _prepare_synthetic_bodies(work_dir / "bodies")
-    results: dict[str, Any] = {}
-    sampler = suite.RssSampler([container])
-    sampler.sample_once()
-    sampler.start()
-    try:
-        _run_loadgen(
-            loadgen,
-            name="warmup_benign_get",
-            url=base_url + "/",
-            method="GET",
-            concurrency=concurrency,
-            duration=warmup,
-            timeout=timeout,
-            expected_status=200,
-        )
-        for name, method, path, body_key, expected_status, content_type in SYNTHETIC_SCENARIOS:
-            log(f"native Nginx synthetic scenario {name} for {duration}")
-            results[name] = _normalize_synthetic_result(
-                _run_loadgen(
-                    loadgen,
-                    name=name,
-                    url=base_url + path,
-                    method=method,
-                    concurrency=concurrency,
-                    duration=duration,
-                    timeout=timeout,
-                    body_path=bodies.get(body_key) if body_key else None,
-                    content_type=content_type,
-                    expected_status=expected_status,
-                )
-            )
-    finally:
-        sampler.stop()
-        sampler.sample_once()
-    raw_payload = json.dumps(results, indent=2, sort_keys=True).encode("utf-8")
-    raw_sha = hashlib.sha256(raw_payload).hexdigest()
-    synthetic = {
-        "runId": f"{date}-native-nginx-synthetic",
-        "date": date,
-        "command": (
-            "waf-bench Native Nginx baseline via loadgen "
-            f"(GET + POST bodies, concurrency {concurrency}, "
-            f"{nginx_workers} workers, {warmup} warmup, {duration} per scenario)"
-        ),
-        "concurrency": concurrency,
-        "warmup": warmup,
-        "duration": duration,
-        "environment": environment,
-        "scenarios": results,
-        "peak_rss_kib": round(float(sampler.peak_kib), 3),
-        "worker_processes": nginx_workers,
-        "notes": [
-            "Native Nginx has no WAF; every request is proxied to the disposable upstream.",
-            "Benign GET and all POST body scenarios expect HTTP 200; the SQLi GET also expects HTTP 200 because no WAF blocks it.",
-            "Nginx worker_processes is pinned explicitly; the observed worker count is recorded in the report summary.",
-        ],
-    }
-    return synthetic, raw_sha
-
-
 def _effective_exclusions(raw_replay: Mapping[str, Any]) -> list[str]:
     corpus = raw_replay.get("corpus")
     if not isinstance(corpus, dict):
@@ -596,6 +409,11 @@ def _resolve_settings(settings: NativeSettings) -> NativeSettings:
         synthetic_warmup=harness.normalize_duration(settings.synthetic_warmup),
         synthetic_duration=harness.normalize_duration(settings.synthetic_duration),
         synthetic_timeout=harness.normalize_duration(settings.synthetic_timeout),
+        raw_dir=(
+            settings.raw_dir.expanduser().resolve()
+            if settings.raw_dir is not None
+            else None
+        ),
         origin=settings.origin.strip() or DEFAULT_ORIGIN,
         offline=settings.offline,
         require=settings.require,
@@ -618,6 +436,8 @@ def run_benchmark(settings: NativeSettings) -> dict[str, Any]:
         offline=settings.offline,
         pull=not settings.offline,
     )
+    if settings.raw_dir is not None:
+        settings.raw_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="waf-bench-native-nginx-") as tmp_name:
         tmp = Path(tmp_name)
@@ -690,7 +510,12 @@ def run_benchmark(settings: NativeSettings) -> dict[str, Any]:
                 "running BlazeHTTP full-corpus replay"
             )
 
-            replay_path = tmp / "native-nginx-replay.json"
+            replay_path = (
+                settings.raw_dir / "native-nginx-blazehttp.json"
+                if settings.raw_dir is not None
+                else tmp / "native-nginx-replay.json"
+            )
+            replay_path.parent.mkdir(parents=True, exist_ok=True)
             replay_cmd = [
                 replay_bin,
                 "--corpus",
@@ -745,19 +570,58 @@ def run_benchmark(settings: NativeSettings) -> dict[str, Any]:
                 upstream=DEFAULT_UPSTREAM_DESCRIPTION,
             )
             date = utc_now()[:10]
-            synthetic, synthetic_sha = run_synthetic(
-                loadgen=loadgen_bin,
-                container=container,
+            synthetic_result = run_scenarios(
+                loadgen_bin,
                 base_url=base_url,
-                work_dir=tmp,
-                date=date,
+                work_dir=tmp / "native-synthetic",
+                sampler=suite.RssSampler([container]),
                 concurrency=settings.synthetic_concurrency,
                 warmup=settings.synthetic_warmup,
                 duration=settings.synthetic_duration,
                 timeout=settings.synthetic_timeout,
-                nginx_workers=settings.nginx_workers,
-                environment=environment,
+                attack_status=200,
+                worker_processes=settings.nginx_workers,
             )
+            synthetic = {
+                "runId": f"{date}-native-nginx-synthetic",
+                "date": date,
+                "command": (
+                    "waf-bench Native Nginx baseline via loadgen "
+                    "(GET + POST bodies, client_body_buffer_size=20m, "
+                    "client_header_buffer_size=8k, "
+                    f"concurrency {settings.synthetic_concurrency}, "
+                    f"{settings.nginx_workers} workers, "
+                    f"{settings.synthetic_warmup} warmup, "
+                    f"{settings.synthetic_duration} per scenario)"
+                ),
+                "concurrency": settings.synthetic_concurrency,
+                "warmup": settings.synthetic_warmup,
+                "duration": settings.synthetic_duration,
+                "environment": environment,
+                "scenarios": synthetic_result["scenarios"],
+                "peak_rss_kib": synthetic_result["peak_rss_kib"],
+                "worker_processes": settings.nginx_workers,
+                "notes": [
+                    "Native Nginx has no WAF; every request is proxied to the disposable upstream.",
+                    "Benign GET and all POST body scenarios expect HTTP 200; the SQLi GET also expects HTTP 200 because no WAF blocks it.",
+                    "Nginx worker_processes, client_body_buffer_size=20m, client_header_buffer_size=8k, and large_client_header_buffers 4 64k are pinned explicitly; the observed worker count is recorded in the report summary.",
+                ],
+            }
+            synthetic_raw_record = {
+                "target": "native-nginx",
+                "worker_processes": settings.nginx_workers,
+                "observed_worker_processes": observed_workers,
+                "peak_rss_kib": synthetic_result["peak_rss_kib"],
+                "scenarios": synthetic_result["scenarios"],
+            }
+            synthetic_raw_bytes = (
+                json.dumps(synthetic_raw_record, indent=2, sort_keys=True) + "\n"
+            ).encode("utf-8")
+            synthetic_sha = hashlib.sha256(synthetic_raw_bytes).hexdigest()
+            if settings.raw_dir is not None:
+                (settings.raw_dir / "native-nginx-synthetic.json").write_bytes(
+                    synthetic_raw_bytes
+                )
         finally:
             stop_container(container)
             try:
@@ -778,7 +642,7 @@ def run_benchmark(settings: NativeSettings) -> dict[str, Any]:
         "notes": [
             "Native Nginx is a no-WAF reference baseline; all HTTP requests are proxied to the disposable upstream.",
             "BlazeHTTP full-scope metrics treat HTTP 403 as blocked; Nginx returns no 403 blocks, so detection is 0% and attacks pass through.",
-            "Nginx worker_processes is pinned explicitly and verified with docker top.",
+            "Nginx worker_processes is pinned explicitly and verified with docker top; client_body_buffer_size=20m, client_header_buffer_size=8k, and large_client_header_buffers 4 64k match the benchmark profile.",
             "The aaWAF/SafeLine/ModSecurity-specific benchmark profiles do not apply to this baseline.",
         ],
     }
@@ -858,6 +722,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="existing waf-bench report directory to attach native_nginx to",
     )
     parser.add_argument(
+        "--raw-dir",
+        default="",
+        help="optional directory outside the repo (or under .data/) to retain raw results",
+    )
+    parser.add_argument(
         "--concurrency",
         type=lambda value: _int_arg(value, "--concurrency"),
         default=DEFAULT_CONCURRENCY,
@@ -906,6 +775,7 @@ def settings_from_args(args: argparse.Namespace) -> NativeSettings:
         corpus_dir=Path(args.corpus),
         output=Path(args.output) if args.output else None,
         report_dir=Path(args.report_dir) if args.report_dir else None,
+        raw_dir=Path(args.raw_dir) if args.raw_dir else None,
         concurrency=args.concurrency,
         runs=args.runs,
         warmup=args.warmup,

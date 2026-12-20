@@ -24,7 +24,7 @@ targets/                0waf, safeline, baota-aawaf, nginx-modsecurity manifests
 tools/                  Standalone Python helpers and report CLIs
 scripts/                Executable entrypoints, targetctl, corpus fetcher
 schema/                 JSON Schemas for report, manifest, and site index
-reports/                README and reviewed report bundles (data not committed yet)
+reports/                README and reviewed, sanitized report bundles
 tests/                  Mock-only Python unit tests
 docs/                   Methodology, target adapters, report schema, running, limits
 ```
@@ -77,7 +77,7 @@ optional; the four WAF targets remain required for `complete` status.
 
 Docker and network access are not required for unit tests. Live four-target
 measurements are intentionally run on a self-hosted workstation; this
-repository stage does not contain fabricated benchmark numbers.
+repository contains only real measurements from validated runs.
 
 ## Report bundle and validation
 
@@ -185,9 +185,15 @@ For each target (sequentially, with the single-target lease) the suite:
   OWASP CRS artifacts online (or uses the documented overrides), and resolves
   0waf from its default image or `--0waf-image` / `WAF_BENCH_0WAF_IMAGE`; pass
   an exact published tag when a floating tag is not available;
+- pins the same worker count for all targets, verifies the observed worker
+  process count after start, and records it with normalized body/header
+  buffers in report provenance;
 - starts a disposable loopback/LAN-IP HTTP upstream, starts the target, checks
   benign forwarding (HTTP 200) and a SQLi block probe (HTTP 403), then runs the
   full BlazeHTTP corpus through the target with `replay`;
+- runs the synthetic GET and 4 KiB / 64 KiB / 1 MiB POST scenarios with
+  `loadgen` unless `--no-synthetic` is passed, recording RPS, latency, status
+  counts, peak memory, and raw-result hashes;
 - automates SafeLine CE site creation through its local console API and writes
   an aaWAF benchmark vhost on an allocated port so default port 80/443 sites
   are not bound;

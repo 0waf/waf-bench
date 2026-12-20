@@ -40,6 +40,7 @@ site-entry.json  optional, only for a complete report; one-element array for 0wa
 | `ruleset` | 0waf external rules: `source`, exact `version`, 64-hex `sha256`, optional `count` |
 | `datasets` | at least BlazeHTTP with source, exact version, samples, 64-hex `sha256`, `scopes.full`, `scopes.effective` |
 | `metrics` | per-target detection, false positive rate, accuracy, RPS, latency, RSS |
+| `synthetic` | optional five-scenario GET/POST results for all four targets, peak RSS, observed workers, raw hashes, and canonical `sha256` |
 | `native_nginx` | optional no-WAF native Nginx baseline (version, digest, source, workers, six measured metrics, synthetic scenarios, raw hashes) |
 | `provenance` | tool, command, and input records with SHA-256 |
 | `hashes` | ruleset, dataset, and raw-result hashes |
@@ -101,6 +102,26 @@ SHA-256 hashes. Native Nginx runs without a WAF, so attack checks return HTTP
 200 and the measured BlazeHTTP detection rate is 0%; it is a performance
 reference, not a WAF capability claim.
 
+### Synthetic summary
+
+`synthetic` is present when the live suite runs its synthetic scenarios
+(enabled by default; `--no-synthetic` omits it). It records `runId`, `date`,
+`command`, `concurrency`, `warmup`, `duration`, `environment`, `scenarios`,
+`peak_rss_kib`, `worker_processes`, `rawResults`, `notes`, and `sha256`.
+
+- `scenarios` contains `benign_get`, `attack_get`, `body_4k_allow`,
+  `body_64k_allow`, and `body_1m_allow`, each with `0waf`, `safeline`,
+  `aawaf`, and `modsecurity` site targets.
+- Each scenario target records `requests_per_sec`, `elapsed_seconds`,
+  `total_requests`, `completed_requests`, `error_count`, `status_counts`,
+  and `latency_ms` (`mean`, `p50`, `p95`, `p99`), and requires
+  `total_requests == completed_requests + error_count`.
+- `worker_processes` records the observed worker count for all four targets;
+  `rawResults` records the SHA-256 of each target's raw synthetic file.
+- `sha256` is the SHA-256 of the canonical JSON serialization of the
+  `synthetic` object with `sha256` removed (sorted keys, compact separators,
+  matching `0waf-site`'s `canonicalJson`).
+
 ## Four-target completeness rule
 
 A report is `complete` only when all of these hold:
@@ -118,8 +139,11 @@ A report is `complete` only when all of these hold:
    full; samples equal black + white).
 6. Every target has all six required metrics in `measured` status with valid
    values.
-7. `provenance` has tool, command, and hashed inputs; `hashes` pins ruleset,
-   datasets, and raw results with safe relative paths.
+7. `provenance` has tool, command, hashed inputs, configured `nginx_workers`,
+   and observed worker counts for all four targets that are readable and equal
+   to the configured value; `hashes` pins ruleset, datasets, and raw results
+   with safe relative paths. When `synthetic` is present, its canonical
+   `sha256` and worker counts must be valid.
 8. No string in the report links to a private or non-public `0waf` repository.
 
 If any requirement fails, `complete` is false and `status` is `partial`.
@@ -154,13 +178,17 @@ The generated `site-entry.json` is a one-element JSON array compatible with
 | target mapping (`0waf`, `safeline`, `aawaf`, `modsecurity`) | `versions[].target` |
 | `ruleset.source` / `.version` / `.sha256` | `ruleset.source` / `.version` / `.sha256` |
 | `environment.host/cpu/memory/kernel/docker/cpuset` | `environment.*` |
+| `metrics` (per target, minus container names/method) | `metrics` keyed by site target (`0waf`, `safeline`, `aawaf`, `modsecurity`) |
+| `provenance.scenario.observed_worker_processes` | `workerProcesses` keyed by site target |
 | `native_nginx` | `nativeNginx` (optional metrics, synthetic scenarios, workers, raw hashes) |
+| `synthetic` | `synthetic` (same record and canonical `sha256`) |
 | SHA-256 of the bytes of `summary.json` | `sha256` |
 
 The site validator requires exactly four `versions` entries in order, exact
 non-placeholder versions, valid SHA-256 digests/hashes, safe relative
 `reportPath` or public HTTPS `reportUrl`, non-empty six environment fields, and
-no private/non-public `0waf` repository URLs. `validate_site_index` in
+observed worker counts and synthetic canonical hashes when present, and no
+private/non-public `0waf` repository URLs. `validate_site_index` in
 `harness/report_schema.py` implements the same rules locally.
 
 ## CLI behavior

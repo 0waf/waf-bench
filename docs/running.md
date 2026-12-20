@@ -143,28 +143,35 @@ floating `0waf/0waf:latest` tag does not exist in the registry.
 
 For each target it allocates free ports, starts a disposable upstream, starts
 the target, runs allow/block smoke checks, replays the full BlazeHTTP corpus
-with `replay`, samples target container memory with `docker stats`, and
-cleans up. SafeLine CE site bootstrap uses the local console API; aaWAF writes
-a benchmark vhost on the allocated port and moves the package's default 80/443
-vhosts aside. SafeLine and aaWAF receive a non-loopback host IPv4 upstream
-because SafeLine rejects loopback upstream addresses. The SafeLine compose
-subnet is selected automatically unless `WAF_BENCH_SAFELINE_SUBNET_PREFIX` is
-set.
+with `replay`, runs the synthetic GET/POST scenarios with `loadgen`, samples
+target container memory with `docker stats`, and cleans up. SafeLine CE site
+bootstrap uses the local console API; aaWAF writes a benchmark vhost on the
+allocated port and moves the package's default 80/443 vhosts aside. SafeLine
+and aaWAF receive a non-loopback host IPv4 upstream because SafeLine rejects
+loopback upstream addresses. The SafeLine compose subnet is selected
+automatically unless `WAF_BENCH_SAFELINE_SUBNET_PREFIX` is set.
 
 Useful options:
 
 - `--concurrency` (default 64), `--runs` (default 1), `--warmup` (default 0),
   `--timeout` (default 30s), `--nginx-workers` (default 8; applied to all four
-  targets and recorded with observed worker process counts in report
-  provenance).
-- Body benchmarks normalize `client_body_buffer_size` to `20m` across targets
-  (and keep upstream keep-alive pools of 128 where target configs are
-  benchmark-controlled), so Nginx's 16 KiB default temp-file path does not
-  dominate 64 KiB/1 MiB measurements.
+  targets; the run aborts if observed worker counts are unreadable or do not
+  match, and the observed counts are recorded in report provenance).
+- Benchmarks normalize `client_body_buffer_size=20m`,
+  `client_header_buffer_size=8k`, and `large_client_header_buffers=4 64k`
+  across targets (and keep upstream keep-alive pools of 128 where target
+  configs are benchmark-controlled), so Nginx's 16 KiB default temp-file path
+  or inconsistent header limits do not dominate or reject requests
+  differently across targets.
+- `--synthetic-concurrency` (default 64), `--synthetic-warmup` (default 2s),
+  `--synthetic-duration` (default 10s), and `--synthetic-timeout` (default
+  60s) control the five synthetic scenarios; `--no-synthetic` skips them and
+  omits the `synthetic` section.
 - `--use-cache` reuses cached SafeLine compose / aaWAF packages without
   refreshing; do not use it for a latest-version audit.
-- `--raw-dir DIR` keeps raw replay JSON files outside the repository (or under
-  `.data/`) for review.
+- `--raw-dir DIR` keeps raw replay and synthetic JSON files outside the
+  repository (or under `.data/`) for review (`<target>.json` and
+  `<target>-synthetic.json`).
 - `--output-dir DIR` and `--report-path REL` control the bundle location and
   the `reportPath` embedded in `site-entry.json`.
 
@@ -196,11 +203,14 @@ with `docker top`, samples RSS with `docker stats`, measures the full
 BlazeHTTP corpus (conservative basis), and records the synthetic scenarios
 `benign_get`, `attack_get`, `body_4k_allow`, `body_64k_allow`, and
 `body_1m_allow`. Because native Nginx has no WAF, the attack GET returns 200
-and detection is measured as 0%. `--report-dir` attaches the measured
-`native_nginx` object to the existing report and regenerates and validates
-`summary.json`, `report.md`, `manifest.json`, and `site-entry.json`; the
-four-target completeness rules are unchanged. Use `--output PATH` alone to
-write the baseline JSON without merging it into a report.
+and detection is measured as 0%. Nginx uses the same pinned header/body
+buffers and upstream keepalive pool as the WAF targets. `--raw-dir DIR`
+retains `native-nginx-blazehttp.json` and `native-nginx-synthetic.json`
+outside the repository. `--report-dir` attaches the measured `native_nginx`
+object to the existing report and regenerates and validates `summary.json`,
+`report.md`, `manifest.json`, and `site-entry.json`; the four-target
+completeness rules are unchanged. Use `--output PATH` alone to write the
+baseline JSON without merging it into a report.
 
 ## Generating and validating a formal report
 

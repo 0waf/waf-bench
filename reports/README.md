@@ -1,9 +1,8 @@
 # Reports
 
-This directory is reserved for reviewed, sanitized formal benchmark reports.
-No real four-target benchmark numbers are committed in this stage: actual
+This directory holds reviewed, sanitized formal benchmark reports. Actual
 measurements must be produced on a self-hosted workstation and reviewed before
-being added.
+being added; generated report directories remain ignored until then.
 
 ## Required report bundle
 
@@ -44,6 +43,9 @@ A report is **complete** only when all of the following are true:
   `not_applicable`) with `value: null` and a reason; they make the report
   partial and are never treated as zero or as a pass.
 - `provenance` and `hashes` identify inputs/raw results with SHA-256 hashes.
+- `synthetic` may record the five GET/POST synthetic scenarios for all four
+  targets with observed workers, peak RSS, raw-result hashes, and a canonical
+  JSON `sha256`; it is omitted when `--no-synthetic` is used.
 - `native_nginx` may optionally carry a measured no-WAF native Nginx baseline
   (version, digest, workers, BlazeHTTP metrics, synthetic GET/POST scenarios,
   and raw hashes). It is exported as `nativeNginx` in `site-entry.json` but
@@ -95,6 +97,10 @@ import.
 | `targets[].name` / `.site_target` | `versions[].target` (`0waf`, `safeline`, `aawaf`, `modsecurity`) |
 | `ruleset.source` / `.version` / `.sha256` | `ruleset.source` / `.version` / `.sha256` |
 | `environment.host` / `cpu` / `memory` / `kernel` / `docker` / `cpuset` | `environment.*` (same six keys) |
+| `metrics` (per target, minus container names/method) | `metrics` keyed by site target |
+| `provenance.scenario.observed_worker_processes` | `workerProcesses` keyed by site target |
+| `native_nginx` | `nativeNginx` (optional metrics, synthetic scenarios, workers, raw hashes) |
+| `synthetic` | `synthetic` (same record and canonical `sha256`) |
 | SHA-256 of `summary.json` bytes | `sha256` |
 
 The generated site entry is validated against the same rules used by

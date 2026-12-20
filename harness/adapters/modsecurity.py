@@ -261,24 +261,25 @@ class ModSecurityAdapter(BaseAdapter):
             "ANOMALY_OUTBOUND": settings["anomaly_outbound"],
         }
         image_ref = (resolution.get("image") or {}).get("ref")
-        proxy_template_text = ""
-        if image_ref:
-            try:
-                proxy_template_text = docker_utils.probe_image(
-                    str(image_ref),
-                    f"cat {_PROXY_BACKEND_TEMPLATE}",
-                )
-            except PerfFailure:
-                proxy_template_text = ""
-        proxy_template_path: Path | None = None
-        if proxy_template_text and _PROXY_CONNECTION_LINE in proxy_template_text:
-            proxy_template_path = runtime_dir / "proxy_backend.conf.template"
-            proxy_template_path.write_text(
-                patch_proxy_backend_template(proxy_template_text),
-                encoding="utf-8",
+        if not image_ref:
+            raise PerfFailure("ModSecurity resolution has no image reference")
+        try:
+            proxy_template_text = docker_utils.probe_image(
+                str(image_ref),
+                f"cat {_PROXY_BACKEND_TEMPLATE}",
             )
-            os.chmod(proxy_template_path, 0o644)
-            env["BACKEND"] = "http://waf_bench_backend"
+        except PerfFailure as exc:
+            raise PerfFailure(
+                "failed to read ModSecurity proxy backend template for "
+                "keepalive normalization"
+            ) from exc
+        proxy_template_path = runtime_dir / "proxy_backend.conf.template"
+        proxy_template_path.write_text(
+            patch_proxy_backend_template(proxy_template_text),
+            encoding="utf-8",
+        )
+        os.chmod(proxy_template_path, 0o644)
+        env["BACKEND"] = "http://waf_bench_backend"
         workers_raw = options.extra.get("nginx_workers")
         if workers_raw is not None:
             workers = int(workers_raw)
@@ -312,6 +313,8 @@ class ModSecurityAdapter(BaseAdapter):
         body_buffer_conf = runtime_dir / "client-body-buffer.conf"
         body_buffer_conf.write_text(
             "client_body_buffer_size 20m;\n"
+            "client_header_buffer_size 8k;\n"
+            "large_client_header_buffers 4 64k;\n"
             "upstream waf_bench_backend {\n"
             f"    server 127.0.0.1:{int(settings['upstream_port'])};\n"
             "    keepalive 128;\n"

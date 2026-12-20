@@ -26,7 +26,7 @@ from typing import Any, Mapping
 
 from . import POLICY_FIXTURE, REPO_ROOT, log, targets
 from . import runtime as harness
-from .adapters import TARGET_ORDER, ResolveOptions, get_adapter
+from .adapters import TARGET_ORDER, TARGET_TO_SITE, ResolveOptions, get_adapter
 from .errors import PerfFailure, PerfSkip, UsageError
 from .net import allocate_ports as net_allocate_ports
 from .proc import run_command
@@ -34,6 +34,11 @@ from .report import (
     collect_environment,
     inspect_blazehttp_corpus,
     write_report_bundle,
+)
+from .synthetic import (
+    SCENARIO_NAMES,
+    canonical_json_sha256,
+    run_scenarios as run_synthetic_scenarios,
 )
 
 DEFAULT_BLAZEHTTP_VERSION = "v0.3.0"
@@ -43,6 +48,10 @@ DEFAULT_RUNS = 1
 DEFAULT_WARMUP = 0
 DEFAULT_TIMEOUT = "30s"
 DEFAULT_NGINX_WORKERS = 8
+DEFAULT_SYNTHETIC_CONCURRENCY = 64
+DEFAULT_SYNTHETIC_WARMUP = "2s"
+DEFAULT_SYNTHETIC_DURATION = "10s"
+DEFAULT_SYNTHETIC_TIMEOUT = "60s"
 DEFAULT_ORIGIN = "self-hosted-workstation"
 DEFAULT_UPSTREAM_DESCRIPTION = (
     "disposable Go HTTP upstream on loopback/host address (upstream/)"
@@ -81,6 +90,11 @@ class SuiteSettings:
     warmup: int = DEFAULT_WARMUP
     timeout: str = DEFAULT_TIMEOUT
     nginx_workers: int = DEFAULT_NGINX_WORKERS
+    synthetic: bool = True
+    synthetic_concurrency: int = DEFAULT_SYNTHETIC_CONCURRENCY
+    synthetic_warmup: str = DEFAULT_SYNTHETIC_WARMUP
+    synthetic_duration: str = DEFAULT_SYNTHETIC_DURATION
+    synthetic_timeout: str = DEFAULT_SYNTHETIC_TIMEOUT
     origin: str = DEFAULT_ORIGIN
     upstream_description: str = DEFAULT_UPSTREAM_DESCRIPTION
     raw_dir: Path | None = None
@@ -97,6 +111,9 @@ class TargetMeasurement:
     raw_sha256: str
     rss_containers: list[str]
     worker_processes: int | None = None
+    synthetic: dict[str, Any] | None = None
+    synthetic_peak_rss_kib: float | None = None
+    synthetic_sha256: str = ""
 
 
 @dataclass
@@ -107,6 +124,8 @@ class SuiteContext:
     upstream_bin: Path
     replay_sha256: str
     upstream_sha256: str
+    loadgen_bin: Path | None = None
+    loadgen_sha256: str = ""
     lan_ip: str | None = None
 
 
@@ -713,10 +732,17 @@ def measure_target(
         base_url = f"http://127.0.0.1:{target_port}"
         wait_for_target_smoke(base_url)
         worker_processes = observe_worker_processes(target_id, started)
-        if worker_processes is not None:
-            log(f"[{target_id}] observed {worker_processes} worker processes")
-        else:
-            log(f"[{target_id}] worker process count unavailable")
+        if worker_processes is None:
+            raise PerfFailure(
+                f"[{target_id}] could not observe worker processes; "
+                "refusing to measure an unverified worker count"
+            )
+        if worker_processes != settings.nginx_workers:
+            raise PerfFailure(
+                f"[{target_id}] observed {worker_processes} worker processes, "
+                f"expected {settings.nginx_workers}"
+            )
+        log(f"[{target_id}] observed {worker_processes} worker processes")
 
         raw_path = context.raw_dir / f"{target_id}.json"
         raw_path.parent.mkdir(parents=True, exist_ok=True)
@@ -772,6 +798,40 @@ def measure_target(
             rss_kib=sampler.peak_kib,
             rss_containers=rss_containers,
         )
+        synthetic: dict[str, Any] | None = None
+        synthetic_peak_rss_kib: float | None = None
+        synthetic_sha256 = ""
+        if settings.synthetic:
+            if context.loadgen_bin is None:
+                raise PerfFailure("loadgen binary is unavailable")
+            log(f"[{target_id}] running synthetic GET/POST scenarios")
+            synthetic_result = run_synthetic_scenarios(
+                context.loadgen_bin,
+                base_url=base_url,
+                work_dir=context.work_dir / f"synthetic-{target_id}",
+                sampler=RssSampler(rss_containers),
+                concurrency=settings.synthetic_concurrency,
+                warmup=settings.synthetic_warmup,
+                duration=settings.synthetic_duration,
+                timeout=settings.synthetic_timeout,
+                attack_status=403,
+                worker_processes=worker_processes,
+            )
+            synthetic = synthetic_result["scenarios"]
+            synthetic_peak_rss_kib = float(synthetic_result["peak_rss_kib"])
+            synthetic_raw_record = {
+                "target": target_id,
+                "site_target": TARGET_TO_SITE[target_id],
+                "worker_processes": worker_processes,
+                "peak_rss_kib": synthetic_peak_rss_kib,
+                "scenarios": synthetic,
+            }
+            synthetic_raw_bytes = (
+                json.dumps(synthetic_raw_record, indent=2, sort_keys=True) + "\n"
+            ).encode("utf-8")
+            synthetic_raw_path = context.raw_dir / f"{target_id}-synthetic.json"
+            synthetic_raw_path.write_bytes(synthetic_raw_bytes)
+            synthetic_sha256 = sha256_bytes(synthetic_raw_bytes)
         log(f"[{target_id}] measurement complete")
         return TargetMeasurement(
             target_id=target_id,
@@ -781,6 +841,9 @@ def measure_target(
             raw_sha256=sha256_bytes(raw_bytes),
             rss_containers=rss_containers,
             worker_processes=worker_processes,
+            synthetic=synthetic,
+            synthetic_peak_rss_kib=synthetic_peak_rss_kib,
+            synthetic_sha256=synthetic_sha256,
         )
     finally:
         if prepared is not None:
@@ -830,7 +893,7 @@ def _corpus_metadata(
 
 
 def _sanitized_command(settings: SuiteSettings) -> list[str]:
-    return [
+    command = [
         "python3",
         "scripts/bench-four-targets.py",
         "--concurrency",
@@ -844,6 +907,20 @@ def _sanitized_command(settings: SuiteSettings) -> list[str]:
         "--nginx-workers",
         str(settings.nginx_workers),
     ]
+    if settings.synthetic:
+        command.extend(
+            [
+                "--synthetic-concurrency",
+                str(settings.synthetic_concurrency),
+                "--synthetic-warmup",
+                settings.synthetic_warmup,
+                "--synthetic-duration",
+                settings.synthetic_duration,
+                "--synthetic-timeout",
+                settings.synthetic_timeout,
+            ]
+        )
+    return command
 
 
 def build_summary_input(
@@ -893,6 +970,23 @@ def build_summary_input(
                 "sha256": measurement.raw_sha256,
             }
         )
+        if settings.synthetic:
+            if measurement.synthetic is None or not measurement.synthetic_sha256:
+                raise PerfFailure(
+                    f"[{target_id}] synthetic results are missing"
+                )
+            synthetic_raw_name = f"raw-results/{target_id}-synthetic.json"
+            raw_result_hashes.append(
+                {"path": synthetic_raw_name, "sha256": measurement.synthetic_sha256}
+            )
+            provenance_raw.append(
+                {
+                    "kind": "raw_result",
+                    "name": f"{target_id} synthetic scenario results",
+                    "reference": synthetic_raw_name,
+                    "sha256": measurement.synthetic_sha256,
+                }
+            )
     if len(exclusion_sets) != 1:
         raise PerfFailure(
             "targets reported different effective exclusion sets; "
@@ -924,6 +1018,71 @@ def build_summary_input(
         origin=settings.origin,
         upstream=settings.upstream_description,
     )
+    synthetic_payload: dict[str, Any] | None = None
+    if settings.synthetic:
+        synthetic_scenarios: dict[str, dict[str, Any]] = {
+            scenario: {} for scenario in SCENARIO_NAMES
+        }
+        synthetic_peak_rss: dict[str, float] = {}
+        synthetic_workers: dict[str, int] = {}
+        synthetic_raw_results: dict[str, str] = {}
+        for target_id in TARGET_ORDER:
+            measurement = measurements[target_id]
+            if measurement.synthetic is None or measurement.synthetic_peak_rss_kib is None:
+                raise PerfFailure(f"[{target_id}] synthetic results are missing")
+            site_target = TARGET_TO_SITE[target_id]
+            for scenario in SCENARIO_NAMES:
+                result = measurement.synthetic.get(scenario)
+                if not isinstance(result, dict):
+                    raise PerfFailure(
+                        f"[{target_id}] synthetic scenario {scenario} is missing"
+                    )
+                synthetic_scenarios[scenario][site_target] = result
+            synthetic_peak_rss[site_target] = measurement.synthetic_peak_rss_kib
+            synthetic_workers[site_target] = (
+                measurement.worker_processes or settings.nginx_workers
+            )
+            synthetic_raw_results[site_target] = measurement.synthetic_sha256
+        modsec_nofiles_limit = (
+            str(settings.env.get("WAF_BENCH_MODSECURITY_REQ_BODY_NOFILES_LIMIT", "")).strip()
+        )
+        synthetic_notes = [
+            "Controlled synthetic keep-alive HTTP requests against a disposable loopback or host-network Go upstream on one workstation.",
+            "benign_get sends GET / (expects 200) and attack_get sends GET /?id=1%27%20or%201=1-- (expects 403).",
+            "POST body scenarios send benign application/x-www-form-urlencoded bodies of 4 KiB, 64 KiB, and 1 MiB (expect 200).",
+            f"All four targets are pinned to {settings.nginx_workers} worker processes and the observed counts are recorded in the report; client_body_buffer_size=20m, client_header_buffer_size=8k, and large_client_header_buffers 4 64k are normalized across targets.",
+            "0waf, aaWAF, and ModSecurity use an upstream keepalive pool of 128; SafeLine uses its packaged detector/upstream path.",
+            "Peak RSS sums Docker MemUsage for the WAF data-plane containers listed in the BlazeHTTP report across all synthetic scenarios; aaWAF MySQL is excluded.",
+        ]
+        if modsec_nofiles_limit:
+            synthetic_notes.append(
+                "ModSecurity benchmark env overrides MODSEC_REQ_BODY_NOFILES_LIMIT="
+                f"{modsec_nofiles_limit} so the 1 MiB POST body is inspected "
+                "instead of rejected at the 128 KiB image default."
+            )
+        synthetic_payload = {
+            "runId": f"{date}-four-target-synthetic",
+            "date": date,
+            "command": (
+                "waf-bench four-target live runner (synthetic GET + POST bodies, "
+                "client_body_buffer_size=20m, client_header_buffer_size=8k, "
+                "large_client_header_buffers=4 64k, "
+                f"concurrency {settings.synthetic_concurrency}, "
+                f"{settings.nginx_workers} workers, "
+                f"{settings.synthetic_warmup} warmup, "
+                f"{settings.synthetic_duration} per scenario)"
+            ),
+            "concurrency": settings.synthetic_concurrency,
+            "warmup": settings.synthetic_warmup,
+            "duration": settings.synthetic_duration,
+            "environment": environment,
+            "scenarios": synthetic_scenarios,
+            "peak_rss_kib": synthetic_peak_rss,
+            "worker_processes": synthetic_workers,
+            "rawResults": synthetic_raw_results,
+            "notes": synthetic_notes,
+        }
+        synthetic_payload["sha256"] = canonical_json_sha256(synthetic_payload)
     provenance = {
         "tool": "waf-bench four-target live runner",
         "tool_version": "0.1.0",
@@ -953,6 +1112,18 @@ def build_summary_input(
                 "reference": "go build ./upstream",
                 "sha256": context.upstream_sha256,
             },
+            *(
+                [
+                    {
+                        "kind": "tool",
+                        "name": "waf-bench loadgen binary",
+                        "reference": "go build ./loadgen",
+                        "sha256": context.loadgen_sha256,
+                    }
+                ]
+                if context.loadgen_bin is not None
+                else []
+            ),
             *provenance_raw,
         ],
         "scenario": {
@@ -964,7 +1135,22 @@ def build_summary_input(
             "timeout": settings.timeout,
             "nginx_workers": settings.nginx_workers,
             "client_body_buffer_size": "20m",
+            "client_header_buffer_size": "8k",
+            "large_client_header_buffers": "4 64k",
             "upstream_keepalive": 128,
+            "upstream_keepalive_targets": [
+                "0waf",
+                "baota-aawaf",
+                "nginx-modsecurity",
+            ],
+            "modsecurity_req_body_nofiles_limit": (
+                str(
+                    settings.env.get(
+                        "WAF_BENCH_MODSECURITY_REQ_BODY_NOFILES_LIMIT", ""
+                    )
+                ).strip()
+                or None
+            ),
             "observed_worker_processes": {
                 target_id: measurements[target_id].worker_processes
                 for target_id in TARGET_ORDER
@@ -1007,6 +1193,7 @@ def build_summary_input(
         "ruleset": ruleset,
         "datasets": [dataset],
         "metrics": metrics,
+        **({"synthetic": synthetic_payload} if synthetic_payload is not None else {}),
         "provenance": provenance,
         "hashes": hashes,
     }
@@ -1032,9 +1219,21 @@ def _normalize_settings(settings: SuiteSettings) -> SuiteSettings:
         raise UsageError("--warmup must be non-negative")
     if settings.nginx_workers <= 0:
         raise UsageError("--nginx-workers must be positive")
+    if settings.synthetic_concurrency <= 0:
+        raise UsageError("--synthetic-concurrency must be positive")
     timeout_seconds = harness.parse_duration_seconds(settings.timeout)
     if timeout_seconds is None or timeout_seconds <= 0:
         raise UsageError("--timeout must be a positive seconds or Go duration")
+    for name, value in (
+        ("--synthetic-warmup", settings.synthetic_warmup),
+        ("--synthetic-duration", settings.synthetic_duration),
+        ("--synthetic-timeout", settings.synthetic_timeout),
+    ):
+        seconds = harness.parse_duration_seconds(value)
+        if seconds is None or seconds <= 0:
+            raise UsageError(
+                f"{name} must be a positive seconds or Go duration"
+            )
     normalized = harness.normalize_duration(settings.timeout)
     output_dir = Path(settings.output_dir).expanduser().resolve()
     if settings.run_id:
@@ -1056,6 +1255,11 @@ def _normalize_settings(settings: SuiteSettings) -> SuiteSettings:
         warmup=settings.warmup,
         timeout=normalized,
         nginx_workers=settings.nginx_workers,
+        synthetic=settings.synthetic,
+        synthetic_concurrency=settings.synthetic_concurrency,
+        synthetic_warmup=harness.normalize_duration(settings.synthetic_warmup),
+        synthetic_duration=harness.normalize_duration(settings.synthetic_duration),
+        synthetic_timeout=harness.normalize_duration(settings.synthetic_timeout),
         origin=settings.origin,
         upstream_description=settings.upstream_description,
         raw_dir=(
@@ -1075,7 +1279,7 @@ def run_suite(settings: SuiteSettings) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="waf-bench-suite-") as tmp_name:
         tmp = Path(tmp_name)
         build_env = go_build_env(settings.env)
-        log("building BlazeHTTP replay and disposable upstream binaries")
+        log("building benchmark binaries (replay, upstream, synthetic loadgen)")
         replay_bin = harness.build_go_binary(
             tmp,
             "./replay",
@@ -1090,6 +1294,17 @@ def run_suite(settings: SuiteSettings) -> dict[str, Any]:
             log_name="upstream-build.log",
             env=build_env,
         )
+        loadgen_bin: Path | None = None
+        loadgen_sha256 = ""
+        if settings.synthetic:
+            loadgen_bin = harness.build_go_binary(
+                tmp,
+                "./loadgen",
+                "waf-loadgen",
+                log_name="loadgen-build.log",
+                env=build_env,
+            )
+            loadgen_sha256 = sha256_file(loadgen_bin)
         raw_dir = settings.raw_dir or (tmp / "raw-results")
         raw_dir.mkdir(parents=True, exist_ok=True)
         context = SuiteContext(
@@ -1099,6 +1314,8 @@ def run_suite(settings: SuiteSettings) -> dict[str, Any]:
             upstream_bin=upstream_bin,
             replay_sha256=sha256_file(replay_bin),
             upstream_sha256=sha256_file(upstream_bin),
+            loadgen_bin=loadgen_bin,
+            loadgen_sha256=loadgen_sha256,
         )
         context.work_dir.mkdir(parents=True, exist_ok=True)
         measurements: dict[str, TargetMeasurement] = {}
@@ -1163,7 +1380,8 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Run a real four-target BlazeHTTP benchmark (0waf, SafeLine CE, "
-            "aaWAF, ModSecurity+CRS) and write a validated report bundle. "
+            "aaWAF, ModSecurity+CRS), synthetic GET/POST scenarios by "
+            "default, and write a validated report bundle. "
             "All four targets must be measured; an incomplete run fails."
         ),
         epilog="""\
@@ -1175,8 +1393,10 @@ Environment overrides use the same variables as scripts/targetctl.py:
 
 The run starts only one target at a time, creates its own disposable upstream,
 checks benign forwarding (HTTP 200) and SQLi blocking (HTTP 403), replays the
-full BlazeHTTP corpus, samples Docker memory usage, and cleans every target up.
-No corpus, rules, images, or raw results are committed by this script.
+full BlazeHTTP corpus, runs the synthetic GET/4K/64K/1M body scenarios, samples
+Docker memory usage, and cleans every target up. Use --raw-dir DIR to retain
+raw JSON results (outside the repo or under .data/). No corpus, rules, images,
+or raw results are committed by this script.
 """,
     )
     parser.add_argument(
@@ -1232,6 +1452,33 @@ No corpus, rules, images, or raw results are committed by this script.
             "Nginx/Tengine/OpenResty worker_processes value applied to all "
             f"four targets (default: {DEFAULT_NGINX_WORKERS})"
         ),
+    )
+    parser.add_argument(
+        "--no-synthetic",
+        dest="synthetic",
+        action="store_false",
+        default=True,
+        help="skip the synthetic GET/POST scenarios and omit the synthetic section",
+    )
+    parser.add_argument(
+        "--synthetic-concurrency",
+        default=str(DEFAULT_SYNTHETIC_CONCURRENCY),
+        help=f"synthetic scenario concurrency (default: {DEFAULT_SYNTHETIC_CONCURRENCY})",
+    )
+    parser.add_argument(
+        "--synthetic-warmup",
+        default=DEFAULT_SYNTHETIC_WARMUP,
+        help=f"synthetic warmup duration (default: {DEFAULT_SYNTHETIC_WARMUP})",
+    )
+    parser.add_argument(
+        "--synthetic-duration",
+        default=DEFAULT_SYNTHETIC_DURATION,
+        help=f"synthetic duration per scenario (default: {DEFAULT_SYNTHETIC_DURATION})",
+    )
+    parser.add_argument(
+        "--synthetic-timeout",
+        default=DEFAULT_SYNTHETIC_TIMEOUT,
+        help=f"synthetic per-request timeout (default: {DEFAULT_SYNTHETIC_TIMEOUT})",
     )
     parser.add_argument(
         "--origin",
@@ -1333,6 +1580,13 @@ def settings_from_args(args: Any) -> SuiteSettings:
         warmup=_parse_nonnegative(args.warmup, "--warmup"),
         timeout=args.timeout.strip(),
         nginx_workers=_parse_positive(args.nginx_workers, "--nginx-workers"),
+        synthetic=bool(args.synthetic),
+        synthetic_concurrency=_parse_positive(
+            args.synthetic_concurrency, "--synthetic-concurrency"
+        ),
+        synthetic_warmup=args.synthetic_warmup.strip(),
+        synthetic_duration=args.synthetic_duration.strip(),
+        synthetic_timeout=args.synthetic_timeout.strip(),
         origin=args.origin.strip() or DEFAULT_ORIGIN,
         raw_dir=Path(args.raw_dir) if args.raw_dir.strip() else None,
         use_cache=bool(args.use_cache),

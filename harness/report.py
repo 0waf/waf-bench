@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterable
 
 from . import REPO_ROOT
 from .adapters import docker as docker_utils
-from .adapters.base import TARGET_ORDER, sha256_file, utc_now
+from .adapters.base import SITE_TARGET_ORDER, TARGET_ORDER, sha256_file, utc_now
 from .report_schema import (
     MANIFEST_KIND,
     REPORT_KIND,
@@ -30,6 +30,7 @@ from .report_schema import (
     validate_site_index,
     validate_summary,
 )
+from .synthetic import SCENARIO_NAMES
 
 _UNSET = object()
 _CPU_RANGE_RE = re.compile(r"(\d+)(?:-(\d+))?")
@@ -669,6 +670,39 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
                 )
             lines.append("")
 
+    synthetic = summary.get("synthetic")
+    if isinstance(synthetic, dict):
+        lines.append("## Four-target synthetic requests")
+        lines.append("")
+        lines.append(
+            f"- Concurrency: {_cell(synthetic.get('concurrency'))}; "
+            f"warmup: {_cell(synthetic.get('warmup'))}; "
+            f"duration per scenario: {_cell(synthetic.get('duration'))}"
+        )
+        lines.append("")
+        lines.append(
+            "| Scenario | 0waf RPS | SafeLine CE RPS | 宝塔 aaWAF RPS | ModSecurity + CRS RPS |"
+        )
+        lines.append("| --- | ---: | ---: | ---: | ---: |")
+        scenarios = (
+            synthetic.get("scenarios")
+            if isinstance(synthetic.get("scenarios"), dict)
+            else {}
+        )
+        for scenario_name in SCENARIO_NAMES:
+            values = scenarios.get(scenario_name)
+            row = [scenario_name]
+            for site_target in SITE_TARGET_ORDER:
+                result = values.get(site_target) if isinstance(values, dict) else None
+                rps_value = result.get("requests_per_sec") if isinstance(result, dict) else None
+                row.append(
+                    f"{float(rps_value):.2f}"
+                    if isinstance(rps_value, (int, float))
+                    else "MISSING"
+                )
+            lines.append("| " + " | ".join(_cell(item) for item in row) + " |")
+        lines.append("")
+
     provenance = summary.get("provenance") if isinstance(summary.get("provenance"), dict) else {}
     lines.append("## Provenance and hashes")
     lines.append("")
@@ -696,11 +730,24 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"configured {_cell(configured)}; " if configured is not None else ""
         )
         lines.append(f"- Worker processes: {prefix}{_cell(workers_text)}")
-    if scenario.get("client_body_buffer_size") or scenario.get("upstream_keepalive"):
+    if (
+        scenario.get("client_body_buffer_size")
+        or scenario.get("client_header_buffer_size")
+        or scenario.get("large_client_header_buffers")
+        or scenario.get("upstream_keepalive")
+    ):
         profile_parts = []
         if scenario.get("client_body_buffer_size"):
             profile_parts.append(
                 f"client_body_buffer_size={_cell(scenario.get('client_body_buffer_size'))}"
+            )
+        if scenario.get("client_header_buffer_size"):
+            profile_parts.append(
+                f"client_header_buffer_size={_cell(scenario.get('client_header_buffer_size'))}"
+            )
+        if scenario.get("large_client_header_buffers"):
+            profile_parts.append(
+                f"large_client_header_buffers={_cell(scenario.get('large_client_header_buffers'))}"
             )
         if scenario.get("upstream_keepalive") is not None:
             profile_parts.append(
@@ -764,6 +811,13 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         "silent-drop status 444 are neutralized (mapped to its configured 403 "
         "block response) so each sample is evaluated independently; detection "
         "rules are unchanged."
+    )
+    lines.append(
+        "- Detection and false-positive metrics compare each product's default "
+        "or open rules with the recorded benchmark configuration; this is not "
+        "a rule-set-aligned test, and accuracy is affected by the corpus "
+        "black/white mix (native Nginx's accuracy reflects the white-sample "
+        "base rate because it does not block)."
     )
     lines.append("")
     return "\n".join(lines)

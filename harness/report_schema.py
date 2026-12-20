@@ -18,6 +18,7 @@ from .adapters.base import (
     is_sha256,
     sha256_bytes,
 )
+from .synthetic import SCENARIO_NAMES, canonical_json_sha256
 
 SCHEMA_VERSION = 1
 REPORT_KIND = "waf-bench-report"
@@ -1118,6 +1119,101 @@ def _validate_native_nginx(baseline: Any, errors: list[str]) -> None:
         errors.append(f"{label}.notes must be an array of non-empty strings")
 
 
+def _validate_synthetic_summary(
+    synthetic: Any,
+    errors: list[str],
+    *,
+    label: str = "synthetic",
+) -> None:
+    if synthetic is None:
+        return
+    if not isinstance(synthetic, dict):
+        errors.append(f"{label} must be an object")
+        return
+    for key in ("runId", "command", "warmup", "duration"):
+        if not is_nonempty_str(synthetic.get(key)):
+            errors.append(f"{label}.{key} must be a non-empty string")
+    if not is_valid_date(synthetic.get("date")):
+        errors.append(f"{label}.date must be a valid YYYY-MM-DD date")
+    concurrency = synthetic.get("concurrency")
+    if (
+        not isinstance(concurrency, int)
+        or isinstance(concurrency, bool)
+        or concurrency <= 0
+    ):
+        errors.append(f"{label}.concurrency must be a positive integer")
+    if not isinstance(synthetic.get("environment"), dict):
+        errors.append(f"{label}.environment must be an object")
+    scenarios = synthetic.get("scenarios")
+    if not isinstance(scenarios, dict):
+        errors.append(f"{label}.scenarios must be an object")
+    else:
+        for scenario in SCENARIO_NAMES:
+            target_values = scenarios.get(scenario)
+            if not isinstance(target_values, dict):
+                errors.append(
+                    f"{label}.scenarios.{scenario} must be an object keyed by site target"
+                )
+                continue
+            for site_target in SITE_TARGET_ORDER:
+                result = target_values.get(site_target)
+                if result is None:
+                    errors.append(
+                        f"{label}.scenarios.{scenario}.{site_target} is missing"
+                    )
+                else:
+                    _validate_synthetic_result(
+                        result,
+                        f"{label}.scenarios.{scenario}.{site_target}",
+                        errors,
+                    )
+    for key, label_key in (
+        ("peak_rss_kib", "peak_rss_kib"),
+        ("worker_processes", "worker_processes"),
+        ("rawResults", "rawResults"),
+    ):
+        mapping = synthetic.get(key)
+        if not isinstance(mapping, dict):
+            errors.append(f"{label}.{label_key} must be an object")
+            continue
+        for site_target in SITE_TARGET_ORDER:
+            value = mapping.get(site_target)
+            if key == "peak_rss_kib":
+                if not _is_number(value) or float(value) <= 0:
+                    errors.append(
+                        f"{label}.{label_key}.{site_target} must be a positive number"
+                    )
+            elif key == "worker_processes":
+                if (
+                    not isinstance(value, int)
+                    or isinstance(value, bool)
+                    or value <= 0
+                ):
+                    errors.append(
+                        f"{label}.{label_key}.{site_target} must be a positive integer"
+                    )
+            elif not _check_sha256(value):
+                errors.append(
+                    f"{label}.{label_key}.{site_target} must be a 64-character hex SHA-256"
+                )
+    notes = synthetic.get("notes")
+    if notes is not None and (
+        not isinstance(notes, list)
+        or not all(is_nonempty_str(item) for item in notes)
+    ):
+        errors.append(f"{label}.notes must be an array of non-empty strings")
+    sha = synthetic.get("sha256")
+    if not _check_sha256(sha):
+        errors.append(f"{label}.sha256 must be a 64-character hex SHA-256")
+    else:
+        body = {key: value for key, value in synthetic.items() if key != "sha256"}
+        expected = canonical_json_sha256(body)
+        if str(sha).lower() != expected:
+            errors.append(
+                f"{label}.sha256 does not match the canonical synthetic record"
+            )
+
+
 def _validate_provenance_and_hashes(
     provenance: Any,
     hashes: Any,
@@ -1178,6 +1274,51 @@ def _validate_provenance_and_hashes(
             )
             if item.get("sha256") is not None and not _check_sha256(item.get("sha256")):
                 errors.append(f"{item_label}.sha256 must be 64 hex characters")
+
+    scenario = provenance.get("scenario")
+    if scenario is None:
+        incomplete.append("provenance.scenario is missing")
+    elif not isinstance(scenario, dict):
+        errors.append("provenance.scenario must be an object")
+    else:
+        configured = scenario.get("nginx_workers")
+        if (
+            not isinstance(configured, int)
+            or isinstance(configured, bool)
+            or configured <= 0
+        ):
+            errors.append("provenance.scenario.nginx_workers must be a positive integer")
+        observed = scenario.get("observed_worker_processes")
+        if not isinstance(observed, dict):
+            errors.append(
+                "provenance.scenario.observed_worker_processes must be an object"
+            )
+        else:
+            for target_name in TARGET_ORDER:
+                count = observed.get(target_name)
+                if count is None:
+                    incomplete.append(
+                        "provenance.scenario.observed_worker_processes."
+                        f"{target_name} is missing"
+                    )
+                elif (
+                    not isinstance(count, int)
+                    or isinstance(count, bool)
+                    or count <= 0
+                ):
+                    errors.append(
+                        "provenance.scenario.observed_worker_processes."
+                        f"{target_name} must be a positive integer"
+                    )
+                elif (
+                    isinstance(configured, int)
+                    and not isinstance(configured, bool)
+                    and count != configured
+                ):
+                    errors.append(
+                        "provenance.scenario.observed_worker_processes."
+                        f"{target_name} must match nginx_workers"
+                    )
 
     if not isinstance(hashes, dict):
         if hashes is None:
@@ -1346,6 +1487,7 @@ def _analyze_summary(summary: Any) -> tuple[list[str], list[str], list[str], dic
 
     _validate_metrics(summary.get("metrics"), errors, incomplete)
     _validate_native_nginx(summary.get("native_nginx"), errors)
+    _validate_synthetic_summary(summary.get("synthetic"), errors)
     _validate_provenance_and_hashes(
         summary.get("provenance"),
         summary.get("hashes"),
@@ -1698,6 +1840,39 @@ def validate_site_index(data: Any) -> list[str]:
                                     f"{native_label}.rawResults.{key} must be "
                                     "a 64-character hex SHA-256"
                                 )
+        site_metrics = report.get("metrics")
+        if site_metrics is not None:
+            if not isinstance(site_metrics, dict):
+                errors.append(f"{label}.metrics: must be an object")
+            else:
+                for site_target in required_targets:
+                    _validate_native_metrics(
+                        site_metrics.get(site_target),
+                        f"{label}.metrics.{site_target}",
+                        errors,
+                    )
+        site_workers = report.get("workerProcesses")
+        if site_workers is not None:
+            if not isinstance(site_workers, dict):
+                errors.append(f"{label}.workerProcesses: must be an object")
+            else:
+                for site_target in required_targets:
+                    count = site_workers.get(site_target)
+                    if (
+                        not isinstance(count, int)
+                        or isinstance(count, bool)
+                        or count <= 0
+                    ):
+                        errors.append(
+                            f"{label}.workerProcesses.{site_target}: must be "
+                            "a positive integer"
+                        )
+        if report.get("synthetic") is not None:
+            _validate_synthetic_summary(
+                report.get("synthetic"),
+                errors,
+                label=f"{label}.synthetic",
+            )
         for path, text in walk_strings(report, label):
             for finding in find_forbidden_urls(text):
                 errors.append(
@@ -1770,6 +1945,53 @@ def build_site_entry(
             "synthetic": native["synthetic"],
             "rawResults": native["raw_results"],
         }
+    metrics = summary.get("metrics")
+    if isinstance(metrics, dict):
+        entry_metrics: dict[str, Any] = {}
+        for site_target in SITE_TARGET_ORDER:
+            target_id = next(
+                name for name, mapped in TARGET_TO_SITE.items() if mapped == site_target
+            )
+            target_metrics = metrics.get(target_id)
+            if isinstance(target_metrics, dict):
+                cleaned: dict[str, Any] = {}
+                for metric_name, metric in target_metrics.items():
+                    if isinstance(metric, dict):
+                        cleaned[metric_name] = {
+                            key: value
+                            for key, value in metric.items()
+                            if key not in {"containers", "method"}
+                        }
+                    else:
+                        cleaned[metric_name] = metric
+                entry_metrics[site_target] = cleaned
+        entry["metrics"] = entry_metrics
+    scenario = (
+        summary.get("provenance", {}).get("scenario")
+        if isinstance(summary.get("provenance"), dict)
+        else None
+    )
+    observed = (
+        scenario.get("observed_worker_processes")
+        if isinstance(scenario, dict)
+        else None
+    )
+    if isinstance(observed, dict):
+        entry["workerProcesses"] = {
+            site_target: observed[target_id]
+            for site_target in SITE_TARGET_ORDER
+            for target_id in [
+                next(
+                    name
+                    for name, mapped in TARGET_TO_SITE.items()
+                    if mapped == site_target
+                )
+            ]
+            if observed.get(target_id) is not None
+        }
+    synthetic = summary.get("synthetic")
+    if isinstance(synthetic, dict):
+        entry["synthetic"] = synthetic
     errors = validate_site_index([entry])
     if errors:
         raise ValueError(

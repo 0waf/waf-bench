@@ -53,8 +53,9 @@
 ## Repository and licensing boundaries
 
 - This repository never commits corpora, vulnerability rules, third-party
-  images, downloaded SafeLine/aaWAF packages, generated Packs, secrets, or real
-  benchmark results.
+  images, downloaded SafeLine/aaWAF packages, generated Packs, or secrets.
+  Reviewed, sanitized formal report bundles under `reports/` are committed
+  after validation and contain measurements from real runs only.
 - No GPL-3.0-or-later analysis workspace code or documentation is copied into
   this Apache-2.0 repository. Public benchmark facts and interfaces are
   implemented independently.

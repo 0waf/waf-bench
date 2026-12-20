@@ -541,6 +541,51 @@ def set_client_body_buffer_size(
     return nginx_conf
 
 
+def set_client_header_buffers(
+    program_dir: Path,
+    *,
+    header_size: str = "8k",
+    large_buffers: str = "4 64k",
+) -> Path:
+    """Normalize aaWAF's request header buffers for benchmarks."""
+
+    header_value = header_size.strip()
+    large_value = large_buffers.strip()
+    if not header_value or not large_value:
+        raise PerfFailure("aaWAF header buffer values must not be empty")
+    nginx_conf = Path(program_dir) / "nginx" / "conf" / "nginx.conf"
+    if not nginx_conf.is_file():
+        raise PerfFailure("aaWAF nginx.conf is missing")
+    try:
+        text = nginx_conf.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PerfFailure(f"failed to read aaWAF nginx.conf: {exc}") from exc
+    header_pattern = re.compile(
+        r"^([ \t]*)client_header_buffer_size[ \t]+[^;\r\n]+;",
+        re.MULTILINE,
+    )
+    large_pattern = re.compile(
+        r"^([ \t]*)large_client_header_buffers[ \t]+[^;\r\n]+;",
+        re.MULTILINE,
+    )
+    if header_pattern.search(text) is None or large_pattern.search(text) is None:
+        raise PerfFailure(
+            "aaWAF nginx.conf has no header buffer directives to normalize"
+        )
+    updated = header_pattern.sub(
+        rf"\g<1>client_header_buffer_size {header_value};",
+        text,
+        count=1,
+    )
+    updated = large_pattern.sub(
+        rf"\g<1>large_client_header_buffers {large_value};",
+        updated,
+        count=1,
+    )
+    nginx_conf.write_text(updated, encoding="utf-8")
+    return nginx_conf
+
+
 def configure_benchmark_runtime(program_dir: Path) -> dict[str, Any]:
     """Apply the single-IP corpus-replay profile to an extracted aaWAF tree.
 
@@ -867,6 +912,7 @@ class AaWafAdapter(BaseAdapter):
         if workers is not None:
             set_worker_processes(program_dir, workers)
             set_client_body_buffer_size(program_dir)
+            set_client_header_buffers(program_dir)
         state["artifacts"] = {
             "program_dir": str(program_dir),
             "images_dir": str(images_dir),

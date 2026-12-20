@@ -90,6 +90,18 @@
           }
         },
         "additionalProperties": true
+      },
+      "metrics": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "workerProcesses": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "synthetic": {
+        "type": "object",
+        "additionalProperties": true
       }
     },
     "anyOf": [

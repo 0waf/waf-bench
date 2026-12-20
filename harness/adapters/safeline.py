@@ -247,6 +247,47 @@ def set_client_body_buffer_size_config(
     )
 
 
+def set_client_header_buffers_config(
+    path: Path,
+    *,
+    header_size: str = "8k",
+    large_buffers: str = "4 64k",
+) -> None:
+    """Normalize SafeLine's staged nginx header buffers for benchmarks."""
+
+    header_value = header_size.strip()
+    large_value = large_buffers.strip()
+    if not header_value or not large_value:
+        raise PerfFailure("SafeLine header buffer values must not be empty")
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PerfFailure(f"failed to read SafeLine nginx.conf: {exc}") from exc
+    header_pattern = re.compile(
+        r"^([ \t]*)client_header_buffer_size[ \t]+[^;\r\n]+;",
+        re.MULTILINE,
+    )
+    large_pattern = re.compile(
+        r"^([ \t]*)large_client_header_buffers[ \t]+[^;\r\n]+;",
+        re.MULTILINE,
+    )
+    if header_pattern.search(text) is None or large_pattern.search(text) is None:
+        raise PerfFailure(
+            "SafeLine nginx.conf has no header buffer directives to normalize"
+        )
+    updated = header_pattern.sub(
+        rf"\g<1>client_header_buffer_size {header_value};",
+        text,
+        count=1,
+    )
+    updated = large_pattern.sub(
+        rf"\g<1>large_client_header_buffers {large_value};",
+        updated,
+        count=1,
+    )
+    Path(path).write_text(updated, encoding="utf-8")
+
+
 def stage_tengine_nginx_config(
     image_ref: str,
     target_dir: Path,
@@ -297,6 +338,7 @@ def stage_tengine_nginx_config(
         )
     set_worker_processes_config(config_path, workers)
     set_client_body_buffer_size_config(config_path)
+    set_client_header_buffers_config(config_path)
     return config_path
 
 

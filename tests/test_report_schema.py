@@ -35,6 +35,7 @@ from harness.report_schema import (
     validate_site_index,
     validate_summary,
 )
+from harness.synthetic import SCENARIO_NAMES, canonical_json_sha256
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SHA_A = "sha256:" + "a" * 64
@@ -129,6 +130,38 @@ def native_baseline() -> dict[str, object]:
         },
         "notes": ["test baseline"],
     }
+
+
+def summary_synthetic() -> dict[str, object]:
+    targets = ("0waf", "safeline", "aawaf", "modsecurity")
+    result = {
+        "requests_per_sec": 1234.5,
+        "elapsed_seconds": 10.0,
+        "total_requests": 12345,
+        "completed_requests": 12345,
+        "error_count": 0,
+        "status_counts": {"200": 12345},
+        "latency_ms": {"mean": 1.0, "p50": 0.9, "p95": 1.4, "p99": 1.8},
+    }
+    synthetic = {
+        "runId": "test-four-target-synthetic",
+        "date": "2026-01-02",
+        "command": "waf-bench synthetic test",
+        "concurrency": 64,
+        "warmup": "2s",
+        "duration": "10s",
+        "environment": {"host": "test-host"},
+        "scenarios": {
+            scenario: {target: dict(result) for target in targets}
+            for scenario in SCENARIO_NAMES
+        },
+        "peak_rss_kib": {target: 2048.0 for target in targets},
+        "worker_processes": {target: 8 for target in targets},
+        "rawResults": {target: "c" * 64 for target in targets},
+        "notes": ["test"],
+    }
+    synthetic["sha256"] = canonical_json_sha256(synthetic)
+    return synthetic
 
 
 def make_raw_summary() -> dict[str, object]:
@@ -405,6 +438,15 @@ def make_raw_summary() -> dict[str, object]:
                 {"kind": "rules", "path": "rules.json", "sha256": BARE_B},
                 {"kind": "corpus", "source": "BlazeHTTP", "sha256": BARE_E},
             ],
+            "scenario": {
+                "nginx_workers": 8,
+                "observed_worker_processes": {
+                    "0waf": 8,
+                    "safeline": 8,
+                    "baota-aawaf": 8,
+                    "nginx-modsecurity": 8,
+                },
+            },
         },
         "hashes": {
             "ruleset": BARE_B,
@@ -492,6 +534,48 @@ class ReportValidationTests(unittest.TestCase):
                 for error in bad_result.errors
             ),
             bad_result.errors,
+        )
+
+    def test_synthetic_summary_is_validated_and_mapped_to_site_entry(self) -> None:
+        raw = make_raw_summary()
+        raw["synthetic"] = summary_synthetic()
+        summary = finalized(raw)
+        result = validate_summary(summary)
+        self.assertEqual(result.errors, [])
+        self.assertTrue(result.complete)
+        entry = build_site_entry(
+            summary,
+            "1" * 64,
+            report_path="reports/test-run-0001/summary.json",
+        )
+        self.assertEqual(entry["synthetic"]["sha256"], raw["synthetic"]["sha256"])
+        self.assertEqual(entry["metrics"]["0waf"]["rps"]["value"], 123.45)
+        self.assertEqual(entry["workerProcesses"], {
+            "0waf": 8,
+            "safeline": 8,
+            "aawaf": 8,
+            "modsecurity": 8,
+        })
+        self.assertEqual(validate_site_index([entry]), [])
+
+        raw["synthetic"]["sha256"] = "0" * 64
+        bad = finalized(raw)
+        bad_result = validate_summary(bad)
+        self.assertFalse(bad_result.complete)
+        self.assertTrue(
+            any("does not match the canonical" in error for error in bad_result.errors),
+            bad_result.errors,
+        )
+
+    def test_worker_count_mismatch_blocks_complete_report(self) -> None:
+        raw = make_raw_summary()
+        raw["provenance"]["scenario"]["observed_worker_processes"]["safeline"] = 7
+        summary = finalized(raw)
+        result = validate_summary(summary)
+        self.assertFalse(result.complete)
+        self.assertTrue(
+            any("must match nginx_workers" in error for error in result.errors),
+            result.errors,
         )
 
     def test_missing_target_is_not_complete_and_cannot_be_marked_complete(self) -> None:

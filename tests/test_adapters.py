@@ -32,6 +32,7 @@ from harness.adapters.aawaf import (
     extract_program_archive,
     inspect_image_archive,
     set_client_body_buffer_size,
+    set_client_header_buffers,
     set_worker_processes,
 )
 from harness.adapters.base import (
@@ -49,6 +50,7 @@ from harness.adapters.safeline import (
     expand_compose_variables,
     extract_compose_images,
     set_client_body_buffer_size_config,
+    set_client_header_buffers_config,
     set_worker_processes_config,
 )
 from harness.adapters.zero_waf import ZeroWafAdapter
@@ -469,6 +471,22 @@ class ZeroWafAdapterTests(unittest.TestCase):
 
 
 class SafeLineAdapterTests(unittest.TestCase):
+    def test_set_client_header_buffers_config_normalizes_directives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nginx.conf"
+            path.write_text(
+                "http {\n"
+                "    client_header_buffer_size 1k;\n"
+                "    large_client_header_buffers 4 32k;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            set_client_header_buffers_config(path)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("client_header_buffer_size 8k;", text)
+            self.assertIn("large_client_header_buffers 4 64k;", text)
+            self.assertNotIn("client_header_buffer_size 1k;", text)
+
     def test_set_client_body_buffer_size_config_replaces_directive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "nginx.conf"
@@ -742,6 +760,25 @@ services:
 
 
 class AaWafAdapterTests(unittest.TestCase):
+    def test_set_client_header_buffers_normalizes_nginx_conf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            program_dir = Path(tmp)
+            conf_dir = program_dir / "nginx" / "conf"
+            conf_dir.mkdir(parents=True)
+            conf = conf_dir / "nginx.conf"
+            conf.write_text(
+                "http {\n"
+                "    client_header_buffer_size 32k;\n"
+                "    large_client_header_buffers 4 32k;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            set_client_header_buffers(program_dir)
+            text = conf.read_text(encoding="utf-8")
+            self.assertIn("client_header_buffer_size 8k;", text)
+            self.assertIn("large_client_header_buffers 4 64k;", text)
+            self.assertNotIn("client_header_buffer_size 32k;", text)
+
     def test_set_client_body_buffer_size_normalizes_nginx_conf(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             program_dir = Path(tmp)
@@ -1153,6 +1190,17 @@ class ModSecurityAdapterTests(unittest.TestCase):
                 run_calls.append(list(args))
                 return completed(0)
 
+            backend_template = (
+                "proxy_http_version 1.1;\n"
+                "proxy_set_header Connection $connection_upgrade;\n"
+                "proxy_pass ${BACKEND};\n"
+            )
+
+            def probe(image, script, *, timeout=90.0):
+                if "proxy_backend.conf.template" in script:
+                    return backend_template
+                return self.PROBE
+
             with mock.patch.object(
                 docker_utils,
                 "ensure_image",
@@ -1160,7 +1208,7 @@ class ModSecurityAdapterTests(unittest.TestCase):
                     "owasp/modsecurity-crs:nginx", image_id=SHA_1, digest=SHA_2
                 ),
             ), mock.patch.object(
-                docker_utils, "probe_image", return_value=self.PROBE
+                docker_utils, "probe_image", side_effect=probe
             ), mock.patch.object(
                 docker_utils, "run_docker", side_effect=run_docker
             ), mock.patch.object(
@@ -1173,8 +1221,9 @@ class ModSecurityAdapterTests(unittest.TestCase):
                 launch = json.loads(launch_path.read_text(encoding="utf-8"))
                 self.assertEqual(launch["env"]["PORT"], "18091")
                 self.assertEqual(
-                    launch["env"]["BACKEND"], "http://127.0.0.1:18092"
+                    launch["env"]["BACKEND"], "http://waf_bench_backend"
                 )
+                self.assertTrue(launch["keepalive_upstream"])
                 self.assertEqual(launch["env"]["NGINX_WORKER_PROCESSES"], "8")
                 self.assertEqual(
                     launch["env"]["MODSEC_REQ_BODY_NOFILES_LIMIT"], "2097152"
@@ -1185,7 +1234,7 @@ class ModSecurityAdapterTests(unittest.TestCase):
                 self.assertEqual(len(started["runtime"]["containers"]), 1)
                 run_call = run_calls[-1]
                 self.assertIn("PORT=18091", run_call)
-                self.assertIn("BACKEND=http://127.0.0.1:18092", run_call)
+                self.assertIn("BACKEND=http://waf_bench_backend", run_call)
                 self.assertIn("NGINX_WORKER_PROCESSES=8", run_call)
                 self.assertIn("MODSEC_REQ_BODY_NOFILES_LIMIT=2097152", run_call)
                 self.assertIn("--network", run_call)
@@ -1195,6 +1244,18 @@ class ModSecurityAdapterTests(unittest.TestCase):
                         for item in run_call
                     )
                 )
+                self.assertTrue(
+                    any(
+                        "proxy_backend.conf.template" in str(item)
+                        for item in run_call
+                    )
+                )
+                buffer_conf = Path(prepared["artifacts"]["body_buffer_conf"]).read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("client_body_buffer_size 20m;", buffer_conf)
+                self.assertIn("client_header_buffer_size 8k;", buffer_conf)
+                self.assertIn("large_client_header_buffers 4 64k;", buffer_conf)
                 with self.assertRaises(TargetBusyError):
                     AaWafAdapter().start(options_for(tmp_path))
                 status = adapter.status(opts, check_runtime=False)
