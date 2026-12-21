@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
+import tempfile
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -193,13 +196,72 @@ def default_state_root(env: Mapping[str, str]) -> Path:
     return (REPO_ROOT / ".data" / "run-state").resolve()
 
 
-def write_json_atomic(path: Path, payload: Any, *, mode: int | None = None) -> None:
+def write_bytes_atomic(path: Path, data: bytes, *, mode: int = 0o600) -> None:
+    """Write ``data`` through an unpredictable, exclusively-created temp file."""
+
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    temp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    if mode is not None:
-        os.chmod(temp, mode)
-    os.replace(temp, path)
+    fd, temp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    temp = Path(temp_name)
+    try:
+        os.fchmod(fd, mode)
+        handle = os.fdopen(fd, "wb")
+        fd = -1
+        with handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+        temp = None
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    finally:
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def write_json_atomic(path: Path, payload: Any, *, mode: int | None = None) -> None:
+    data = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    write_bytes_atomic(path, data, mode=mode if mode is not None else 0o600)
+
+
+def read_regular_file_bytes(path: Path, *, label: str) -> bytes:
+    """Read a regular file without following symlinks."""
+
+    path = Path(path)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags | nofollow)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PerfFailure(f"refusing to read symlink for {label}") from exc
+        raise PerfFailure(f"failed to read {label}: {exc}") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise PerfFailure(
+                f"refusing to read non-regular file for {label}"
+            )
+        handle = os.fdopen(fd, "rb")
+        fd = -1
+        with handle:
+            return handle.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def read_json_safe(path: Path) -> Any | None:

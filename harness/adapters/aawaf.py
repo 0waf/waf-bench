@@ -8,8 +8,10 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tarfile
 import tempfile
+import time
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -65,15 +67,30 @@ _MAX_TEXT_MEMBER = 64 * 1024
 _MAX_MANIFEST_MEMBER = 2 * 1024 * 1024
 _MAX_CONFIG_MEMBER = 8 * 1024 * 1024
 _MAX_EXTRACT_BYTES = 4 * 1024 * 1024 * 1024
+_MAX_EXTRACT_MEMBER_BYTES = 2 * 1024 * 1024 * 1024
+_MAX_TMP_BYTES = 4 * 1024 * 1024 * 1024
+_MAX_ARCHIVE_MEMBERS = 100_000
+_MAX_NESTED_MEMBERS = 100_000
+_MAX_NESTED_ARCHIVES = 64
+_MAX_ARCHIVE_DEPTH = 16
+_MAX_ARCHIVE_PATH_LENGTH = 4096
+_MAX_ARCHIVE_SECONDS = 300.0
+_ARCHIVE_READ_CHUNK = 1024 * 1024
 
 
 def _safe_parts(name: str) -> tuple[str, ...]:
+    if not isinstance(name, str) or len(name) > _MAX_ARCHIVE_PATH_LENGTH:
+        raise PerfFailure("archive member path is too long")
     path = PurePosixPath(name)
     if path.is_absolute():
         raise PerfFailure(f"archive member has an absolute path: {name!r}")
     parts = tuple(part for part in path.parts if part not in ("", "."))
     if not parts or any(part == ".." for part in parts):
         raise PerfFailure(f"archive member has an unsafe path: {name!r}")
+    if len(parts) > _MAX_ARCHIVE_DEPTH:
+        raise PerfFailure(
+            f"archive member path exceeds the depth limit: {name!r}"
+        )
     return parts
 
 
@@ -87,15 +104,108 @@ def _read_member_bytes(
     member: tarfile.TarInfo,
     *,
     limit: int,
+    deadline: float | None = None,
 ) -> bytes:
+    if not member.isfile():
+        raise PerfFailure(
+            f"archive member {member.name} is not a regular file"
+        )
     if member.size > limit:
         raise PerfFailure(
             f"archive member {member.name} exceeds {limit} bytes"
         )
+    if deadline is not None:
+        _check_archive_deadline(deadline)
     handle = archive.extractfile(member)
     if handle is None:
         raise PerfFailure(f"cannot read archive member {member.name}")
-    return handle.read()
+    data = handle.read(limit + 1)
+    if deadline is not None:
+        _check_archive_deadline(deadline)
+    if len(data) > limit:
+        raise PerfFailure(
+            f"archive member {member.name} exceeds {limit} bytes"
+        )
+    return data
+
+
+def _archive_deadline() -> float:
+    return time.monotonic() + _MAX_ARCHIVE_SECONDS
+
+
+def _check_archive_deadline(deadline: float) -> None:
+    if time.monotonic() > deadline:
+        raise PerfFailure("archive processing exceeded the configured time limit")
+
+
+class _ArchiveBudget:
+    __slots__ = ("max_bytes", "max_members", "deadline", "members", "declared_bytes")
+
+    def __init__(
+        self,
+        *,
+        max_bytes: int,
+        max_members: int,
+        deadline: float,
+    ) -> None:
+        self.max_bytes = max_bytes
+        self.max_members = max_members
+        self.deadline = deadline
+        self.members = 0
+        self.declared_bytes = 0
+
+    def account(self, member: tarfile.TarInfo) -> None:
+        self._check_time()
+        self.members += 1
+        if self.members > self.max_members:
+            raise PerfFailure(
+                "archive exceeds the configured member count limit"
+            )
+        size = int(member.size)
+        if size < 0 or size > _MAX_EXTRACT_MEMBER_BYTES:
+            raise PerfFailure(
+                f"archive member {member.name} exceeds the single-member size limit"
+            )
+        self.declared_bytes += size
+        if self.declared_bytes > self.max_bytes:
+            raise PerfFailure(
+                "archive exceeds the configured total size limit"
+            )
+
+    def _check_time(self) -> None:
+        _check_archive_deadline(self.deadline)
+
+
+def _require_member_type(member: tarfile.TarInfo, *, action: str) -> None:
+    if not (member.isfile() or member.isdir()):
+        raise PerfFailure(
+            f"archive member type is not permitted during {action}: {member.name}"
+        )
+
+
+def _copy_stream_limited(
+    source: Any,
+    handle: Any,
+    *,
+    max_bytes: int,
+    deadline: float,
+    label: str,
+    hasher: Any | None = None,
+) -> int:
+    copied = 0
+    while True:
+        _check_archive_deadline(deadline)
+        chunk = source.read(_ARCHIVE_READ_CHUNK)
+        if not chunk:
+            return copied
+        copied += len(chunk)
+        if copied > max_bytes:
+            raise PerfFailure(
+                f"{label} exceeds the configured size limit"
+            )
+        handle.write(chunk)
+        if hasher is not None:
+            hasher.update(chunk)
 
 
 def inspect_program_archive(path: Path) -> dict[str, Any]:
@@ -106,19 +216,30 @@ def inspect_program_archive(path: Path) -> dict[str, Any]:
     engine_path: str | None = None
     engine_value: str | None = None
     member_count = 0
+    deadline = _archive_deadline()
+    budget = _ArchiveBudget(
+        max_bytes=_MAX_EXTRACT_BYTES,
+        max_members=_MAX_ARCHIVE_MEMBERS,
+        deadline=deadline,
+    )
     try:
         with tarfile.open(path, "r:gz") as archive:
             for member in archive:
+                budget.account(member)
+                normalized = _safe_member_name(member.name)
+                _require_member_type(member, action="inspection")
                 if not member.isfile():
                     continue
                 member_count += 1
-                normalized = _safe_member_name(member.name)
                 parts = PurePosixPath(normalized).parts
                 if not parts:
                     continue
                 if parts[-1] == ".ver":
                     raw = _read_member_bytes(
-                        archive, member, limit=_MAX_TEXT_MEMBER
+                        archive,
+                        member,
+                        limit=_MAX_TEXT_MEMBER,
+                        deadline=deadline,
                     ).decode("utf-8", errors="replace").strip()
                     candidate_ok = bool(raw)
                     preferred = normalized == "console/.ver" or normalized.endswith(
@@ -131,7 +252,10 @@ def inspect_program_archive(path: Path) -> dict[str, Any]:
                             continue
                 if normalized.endswith("/waf/version") or normalized == "waf/version":
                     raw = _read_member_bytes(
-                        archive, member, limit=_MAX_TEXT_MEMBER
+                        archive,
+                        member,
+                        limit=_MAX_TEXT_MEMBER,
+                        deadline=deadline,
                     ).decode("utf-8", errors="replace").strip()
                     if raw:
                         engine_path = normalized
@@ -152,10 +276,10 @@ def inspect_program_archive(path: Path) -> dict[str, Any]:
 
 
 def _find_inner_member(
-    archive: tarfile.TarFile, config_path: str
+    members: list[tarfile.TarInfo], config_path: str
 ) -> tarfile.TarInfo | None:
     normalized = config_path[2:] if config_path.startswith("./") else config_path
-    for member in archive.getmembers():
+    for member in members:
         candidate = (
             member.name[2:] if member.name.startswith("./") else member.name
         )
@@ -164,7 +288,7 @@ def _find_inner_member(
     base = PurePosixPath(normalized).name
     matches = [
         member
-        for member in archive.getmembers()
+        for member in members
         if PurePosixPath(member.name).name == base
     ]
     return matches[0] if len(matches) == 1 else None
@@ -192,16 +316,41 @@ def inspect_image_archive(path: Path) -> list[dict[str, Any]]:
     """Inspect nested image tars and record repo tags plus verified image IDs."""
 
     results: list[dict[str, Any]] = []
+    deadline = _archive_deadline()
+    outer_budget = _ArchiveBudget(
+        max_bytes=_MAX_EXTRACT_BYTES,
+        max_members=_MAX_ARCHIVE_MEMBERS,
+        deadline=deadline,
+    )
+    inner_budget = _ArchiveBudget(
+        max_bytes=_MAX_TMP_BYTES,
+        max_members=_MAX_NESTED_MEMBERS,
+        deadline=deadline,
+    )
+    nested_count = 0
+    tmp_total = 0
     try:
         with tempfile.TemporaryDirectory(prefix="waf-bench-aawaf-images-") as tmp:
             tmp_dir = Path(tmp)
             with tarfile.open(path, "r:gz") as outer:
                 for member_index, member in enumerate(outer):
+                    outer_budget.account(member)
+                    _safe_member_name(member.name)
+                    _require_member_type(member, action="inspection")
                     if not member.isfile():
                         continue
                     if not member.name.endswith(".tar"):
                         continue
+                    nested_count += 1
+                    if nested_count > _MAX_NESTED_ARCHIVES:
+                        raise PerfFailure(
+                            "image archive exceeds the nested archive count limit"
+                        )
                     nested_name = _safe_member_name(member.name)
+                    if tmp_total + member.size > _MAX_TMP_BYTES:
+                        raise PerfFailure(
+                            "image archive exceeds the temporary directory size limit"
+                        )
                     nested_path = tmp_dir / f"nested-{member_index}.tar"
                     hasher = hashlib.sha256()
                     source = outer.extractfile(member)
@@ -210,9 +359,15 @@ def inspect_image_archive(path: Path) -> list[dict[str, Any]]:
                             f"cannot read nested image archive {nested_name}"
                         )
                     with nested_path.open("wb") as handle:
-                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                            handle.write(chunk)
-                            hasher.update(chunk)
+                        copied = _copy_stream_limited(
+                            source,
+                            handle,
+                            max_bytes=_MAX_TMP_BYTES - tmp_total,
+                            deadline=deadline,
+                            label=f"nested image archive {nested_name}",
+                            hasher=hasher,
+                        )
+                    tmp_total += copied
                     nested_sha = hasher.hexdigest()
                     try:
                         inner = tarfile.open(nested_path, "r:")
@@ -221,11 +376,19 @@ def inspect_image_archive(path: Path) -> list[dict[str, Any]]:
                             f"invalid nested image archive {nested_name}: {exc}"
                         ) from exc
                     with inner:
+                        inner_members: list[tarfile.TarInfo] = []
+                        for inner_member in inner:
+                            inner_budget.account(inner_member)
+                            _safe_member_name(inner_member.name)
+                            _require_member_type(inner_member, action="inspection")
+                            if inner_member.isfile():
+                                inner_members.append(inner_member)
                         manifest_member = next(
                             (
                                 item
-                                for item in inner.getmembers()
+                                for item in inner_members
                                 if PurePosixPath(item.name).name == "manifest.json"
+                                and item.isfile()
                             ),
                             None,
                         )
@@ -239,6 +402,7 @@ def inspect_image_archive(path: Path) -> list[dict[str, Any]]:
                                     inner,
                                     manifest_member,
                                     limit=_MAX_MANIFEST_MEMBER,
+                                    deadline=deadline,
                                 ).decode("utf-8")
                             )
                         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -262,7 +426,9 @@ def inspect_image_archive(path: Path) -> list[dict[str, Any]]:
                                 raise PerfFailure(
                                     f"image entry in {nested_name} has no Config path"
                                 )
-                            config_member = _find_inner_member(inner, config_path)
+                            config_member = _find_inner_member(
+                                inner_members, config_path
+                            )
                             if config_member is None or not config_member.isfile():
                                 raise PerfFailure(
                                     f"config blob {config_path} missing from {nested_name}"
@@ -271,6 +437,7 @@ def inspect_image_archive(path: Path) -> list[dict[str, Any]]:
                                 inner,
                                 config_member,
                                 limit=_MAX_CONFIG_MEMBER,
+                                deadline=deadline,
                             )
                             config_sha = sha256_bytes(config_bytes)
                             expected_match = _HEX_SUFFIX_RE.search(config_path)
@@ -334,38 +501,54 @@ def _extract_member(
     destination: Path,
     *,
     total_bytes: list[int],
+    deadline: float,
 ) -> None:
+    _require_member_type(member, action="extraction")
     parts = _safe_parts(member.name)
     target = destination.joinpath(*parts)
     if member.isdir():
         target.mkdir(parents=True, exist_ok=True)
         os.chmod(target, member.mode & 0o777 or 0o755)
         return
+    if member.size > _MAX_EXTRACT_MEMBER_BYTES:
+        raise PerfFailure(
+            f"archive member {member.name} exceeds the single-member size limit"
+        )
+    destination_real = destination.resolve()
+    parent_real = target.parent.resolve()
+    if parent_real != destination_real and destination_real not in parent_real.parents:
+        raise PerfFailure(
+            f"archive member escapes destination: {member.name}"
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
-    if member.isreg():
-        total_bytes[0] += member.size
-        if total_bytes[0] > _MAX_EXTRACT_BYTES:
-            raise PerfFailure("archive extraction exceeds the configured size limit")
-        source = archive.extractfile(member)
-        if source is None:
-            raise PerfFailure(f"cannot extract member {member.name}")
-        with target.open("wb") as handle:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                handle.write(chunk)
-        os.chmod(target, member.mode & 0o777 or 0o644)
-        return
-    if member.issym():
-        base = target.parent.resolve()
-        link_target = (base / member.linkname).resolve()
-        if link_target != destination.resolve() and destination.resolve() not in link_target.parents:
-            raise PerfFailure(
-                f"archive symlink escapes destination: {member.name} -> {member.linkname}"
-            )
-        target.symlink_to(member.linkname)
-        return
-    raise PerfFailure(
-        f"archive member type is not permitted during extraction: {member.name}"
-    )
+    try:
+        target_info = os.lstat(target)
+    except FileNotFoundError:
+        target_info = None
+    if target_info is not None and stat.S_ISLNK(target_info.st_mode):
+        raise PerfFailure(
+            f"refusing to overwrite symlink destination for {member.name}"
+        )
+    if target_info is not None and stat.S_ISDIR(target_info.st_mode):
+        raise PerfFailure(
+            f"archive file collides with an existing directory: {member.name}"
+        )
+    remaining = _MAX_EXTRACT_BYTES - total_bytes[0]
+    if member.size > remaining:
+        raise PerfFailure("archive extraction exceeds the configured size limit")
+    source = archive.extractfile(member)
+    if source is None:
+        raise PerfFailure(f"cannot extract member {member.name}")
+    with target.open("wb") as handle:
+        copied = _copy_stream_limited(
+            source,
+            handle,
+            max_bytes=remaining,
+            deadline=deadline,
+            label=f"archive member {member.name}",
+        )
+    total_bytes[0] += copied
+    os.chmod(target, member.mode & 0o777 or 0o644)
 
 
 def extract_program_archive(path: Path, destination: Path) -> dict[str, Any]:
@@ -375,11 +558,22 @@ def extract_program_archive(path: Path, destination: Path) -> dict[str, Any]:
     destination.mkdir(parents=True, exist_ok=True)
     total_bytes = [0]
     files = 0
+    deadline = _archive_deadline()
+    budget = _ArchiveBudget(
+        max_bytes=_MAX_EXTRACT_BYTES,
+        max_members=_MAX_ARCHIVE_MEMBERS,
+        deadline=deadline,
+    )
     try:
         with tarfile.open(path, "r:gz") as archive:
             for member in archive:
+                budget.account(member)
                 _extract_member(
-                    archive, member, destination, total_bytes=total_bytes
+                    archive,
+                    member,
+                    destination,
+                    total_bytes=total_bytes,
+                    deadline=deadline,
                 )
                 if member.isfile():
                     files += 1
@@ -394,26 +588,47 @@ def extract_image_archives(path: Path, destination: Path) -> list[dict[str, Any]
     destination = destination.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     extracted: list[dict[str, Any]] = []
+    deadline = _archive_deadline()
+    budget = _ArchiveBudget(
+        max_bytes=_MAX_EXTRACT_BYTES,
+        max_members=_MAX_ARCHIVE_MEMBERS,
+        deadline=deadline,
+    )
+    tmp_total = 0
     try:
         with tarfile.open(path, "r:gz") as outer:
             for index, member in enumerate(outer):
+                budget.account(member)
+                normalized = _safe_member_name(member.name)
+                _require_member_type(member, action="extraction")
                 if not member.isfile() or not member.name.endswith(".tar"):
                     continue
-                normalized = _safe_member_name(member.name)
+                if len(extracted) >= _MAX_NESTED_ARCHIVES:
+                    raise PerfFailure(
+                        "image archive exceeds the nested archive count limit"
+                    )
+                if tmp_total + member.size > _MAX_TMP_BYTES:
+                    raise PerfFailure(
+                        "image archive exceeds the temporary directory size limit"
+                    )
                 base = _SAFE_NAME_RE.sub("_", PurePosixPath(normalized).name)
                 if not base.endswith(".tar"):
                     base += ".tar"
                 target = destination / f"{index:02d}-{base}"
                 hasher = hashlib.sha256()
-                size = 0
                 source = outer.extractfile(member)
                 if source is None:
                     raise PerfFailure(f"cannot read image archive {normalized}")
                 with target.open("wb") as handle:
-                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                        handle.write(chunk)
-                        hasher.update(chunk)
-                        size += len(chunk)
+                    size = _copy_stream_limited(
+                        source,
+                        handle,
+                        max_bytes=_MAX_TMP_BYTES - tmp_total,
+                        deadline=deadline,
+                        label=f"image archive {normalized}",
+                        hasher=hasher,
+                    )
+                tmp_total += size
                 extracted.append(
                     {
                         "archive_member": normalized,
@@ -464,7 +679,7 @@ def configure_benchmark_vhost(
         "    keepalive 128;\n"
         "}\n\n"
         "server {\n"
-        f"    listen {int(site_port)};\n"
+        f"    listen 127.0.0.1:{int(site_port)};\n"
         "    server_name _;\n"
         "    location / {\n"
         "        proxy_pass http://waf_bench_upstream;\n"

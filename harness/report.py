@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import platform
@@ -299,10 +300,18 @@ def _cell(value: Any) -> str:
         return "null"
     if isinstance(value, bool):
         return "yes" if value else "no"
-    text = str(value).replace("\r", " ").replace("\n", " ").strip()
+    text = "".join(
+        " " if ord(ch) < 0x20 or ord(ch) == 0x7F else ch
+        for ch in str(value)
+    ).strip()
     if not text:
         return "null"
-    return text.replace("|", "\\|")
+    text = html.escape(text, quote=False)
+    text = text.replace("\\", "\\\\")
+    for char in "`*_[]!#~":
+        text = text.replace(char, "\\" + char)
+    text = text.replace("|", "&#124;")
+    return text
 
 
 def _format_metric(metric: Any, metric_name: str) -> str:

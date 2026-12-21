@@ -59,7 +59,9 @@ complete report.
 - Linux amd64 with Docker and outbound registry access (unless using an
   offline pinned image).
 - Host network ports for target/SSL and a loopback upstream server passed via
-  `BACKEND`.
+  `BACKEND`. Ports are allocated on loopback, but the official nginx template
+  can still bind all host interfaces; run on an isolated workstation or
+  restrict non-loopback access to the allocated ports with the host firewall.
 - Live startup and measurement are driven by `scripts/bench-four-targets.py`:
   the suite allocates target/SSL/upstream ports, starts the host-network
   container, verifies allow/block smoke requests, and runs the BlazeHTTP

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 import os
+import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -15,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from harness import REPO_ROOT
+from harness import REPO_ROOT, net as net_utils
 from harness.adapters import (
     SITE_TARGET_ORDER,
     TARGET_ORDER,
@@ -27,11 +30,15 @@ from harness.adapters import (
     http as http_utils,
     list_targets,
 )
+from harness.adapters import aawaf as aawaf_module
+from harness.adapters import safeline as safeline_module
 from harness.adapters.aawaf import (
     AaWafAdapter,
     configure_benchmark_runtime,
+    extract_image_archives,
     extract_program_archive,
     inspect_image_archive,
+    inspect_program_archive,
     set_client_body_buffer_size,
     set_client_header_buffers,
     set_worker_processes,
@@ -47,9 +54,15 @@ from harness.adapters.modsecurity import (
     patch_proxy_backend_template,
 )
 from harness.adapters.safeline import (
+    _ConsoleClient,
+    _PinnedHTTPSConnection,
+    _console_client_from_options,
+    _parse_env_file,
     SafeLineAdapter,
     expand_compose_variables,
     extract_compose_images,
+    read_env_file_nofollow,
+    render_env_file,
     set_client_body_buffer_size_config,
     set_client_header_buffers_config,
     set_worker_processes_config,
@@ -1342,6 +1355,362 @@ networks:
         self.assertEqual(compose_env.get("PATH"), "/usr/bin")
 
 
+class SafeLineHardeningTests(unittest.TestCase):
+    COMPOSE = SafeLineAdapterTests.COMPOSE
+
+    @staticmethod
+    def _probe(ref: str, script: str, **kwargs: object) -> str:
+        if "safeline-mgt" in ref:
+            return "\n".join(
+                [
+                    "BEGIN /app/version",
+                    "v1.2.3-test",
+                    "END /app/version",
+                ]
+            )
+        return ""
+
+    @staticmethod
+    def _ensure(ref: str, *, pull: bool = True, refresh: bool = False, offline: bool = False):
+        return fake_image(
+            ref,
+            labels={"org.opencontainers.image.version": "v1.2.3-test"}
+            if "safeline-mgt" in ref
+            else None,
+        )
+
+    def _prepare(self, tmp_path: Path, *, env: dict[str, str] | None = None):
+        compose = tmp_path / "compose.yaml"
+        compose.write_text(self.COMPOSE, encoding="utf-8")
+        opts = options_for(
+            tmp_path,
+            env=env or {},
+            compose_path=compose,
+            trust_compose=True,
+        )
+        with mock.patch.object(
+            docker_utils, "ensure_image", side_effect=self._ensure
+        ), mock.patch.object(
+            docker_utils, "probe_image", side_effect=self._probe
+        ):
+            adapter = SafeLineAdapter()
+            state = adapter.prepare(opts)
+        return adapter, opts, state
+
+    def test_env_file_validation_and_compose_quoting(self) -> None:
+        values = {
+            "SAFELINE_DIR": "/tmp/dir with space",
+            "IMAGE_PREFIX": "chaitin",
+            "REGION": "",
+            "RELEASE": "quoted # value",
+            "ARCH_SUFFIX": "has'quote$dollar\\slash",
+            "SUBNET_PREFIX": "both'and\"quote$",
+        }
+        rendered = render_env_file(values)
+        self.assertTrue(rendered.endswith("\n"))
+        self.assertEqual(_parse_env_file(rendered), values)
+        for bad in ("a\nb", "a\rb", "a\x00b", "a\x1fb", "a\x7fb", "a\tb"):
+            with self.subTest(bad=repr(bad)):
+                with self.assertRaises(PerfFailure):
+                    render_env_file({"IMAGE_TAG": bad})
+        with self.assertRaises(PerfFailure):
+            _parse_env_file("IMAGE_TAG=v1\r\n")
+        with self.assertRaises(PerfFailure):
+            _parse_env_file("IMAGE_TAG='unterminated\n")
+        with self.assertRaises(PerfFailure):
+            _parse_env_file("IMAGE_TAG=v1\nIMAGE_TAG=v2\n")
+        with self.assertRaises(PerfFailure):
+            _parse_env_file("BAD KEY=v1\n")
+
+    def test_prepare_rejects_env_controls_and_atomically_creates_0600_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with self.assertRaises(PerfFailure) as raised:
+                self._prepare(
+                    tmp_path,
+                    env={
+                        "WAF_BENCH_SAFELINE_SUBNET_PREFIX": "172.22.222\nEVIL=1"
+                    },
+                )
+            self.assertIn("control", str(raised.exception))
+            self.assertFalse((tmp_path / "runtime" / ".env").exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            chmod_paths: list[Path] = []
+            real_chmod = os.chmod
+
+            def tracking_chmod(path: object, mode: int) -> None:
+                chmod_paths.append(Path(path))
+                real_chmod(path, mode)
+
+            with mock.patch.object(os, "chmod", side_effect=tracking_chmod):
+                _, _, state = self._prepare(tmp_path)
+            artifacts = state["artifacts"]
+            env_path = Path(artifacts["env_path"])
+            compose_path = Path(artifacts["compose_path"])
+            self.assertEqual(os.stat(env_path).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(compose_path).st_mode & 0o777, 0o600)
+            self.assertNotIn(env_path, chmod_paths)
+            self.assertFalse(
+                any(
+                    path.name.startswith(".env.") and path.name.endswith(".tmp")
+                    for path in env_path.parent.iterdir()
+                )
+            )
+            self.assertEqual(read_env_file_nofollow(env_path)["SAFELINE_DIR"], artifacts["safeline_dir"])
+
+    def test_load_compose_uses_unpredictable_temp_and_rejects_symlink_cache(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            adapter = SafeLineAdapter()
+            opts = options_for(
+                tmp_path,
+                compose_url="https://waf-ce.chaitin.cn/release/latest/compose.yaml",
+                trust_compose=True,
+            )
+            cache = tmp_path / "cache"
+            cache.mkdir()
+            victim = tmp_path / "victim.txt"
+            victim.write_text("keep", encoding="utf-8")
+            predictable = cache / f".compose.{os.getpid()}.tmp"
+            predictable.symlink_to(victim)
+            fetched = http_utils.FetchResult(
+                data=self.COMPOSE.encode("utf-8"),
+                url=opts.compose_url,
+                etag=None,
+                last_modified=None,
+            )
+            with mock.patch.object(
+                http_utils, "fetch_bytes", return_value=fetched
+            ):
+                data, _, _ = adapter._load_compose(opts, adapter.manifest())
+            self.assertEqual(data, fetched.data)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep")
+            self.assertTrue(predictable.is_symlink())
+            cache_file = cache / "compose.yaml"
+            self.assertEqual(cache_file.read_bytes(), fetched.data)
+            self.assertEqual(os.stat(cache_file).st_mode & 0o777, 0o600)
+
+            outside = tmp_path / "outside.yaml"
+            outside.write_bytes(fetched.data)
+            cache_file.unlink()
+            cache_file.symlink_to(outside)
+            offline_opts = options_for(
+                tmp_path, offline=True, trust_compose=True
+            )
+            with self.assertRaises(PerfFailure) as raised:
+                adapter._load_compose(offline_opts, adapter.manifest())
+            self.assertIn("symlink", str(raised.exception))
+
+    def test_start_rejects_safeline_dir_escape_and_env_tampering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            adapter, opts, state = self._prepare(tmp_path)
+            safeline_dir = Path(state["artifacts"]["safeline_dir"])
+            outside = tmp_path / "outside-safeline"
+            shutil.move(str(safeline_dir), str(outside))
+            safeline_dir.symlink_to(outside)
+            with mock.patch.object(
+                docker_utils,
+                "run_docker",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    adapter._start(opts, state)
+            self.assertIn("SAFELINE_DIR", str(raised.exception))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            adapter, opts, state = self._prepare(tmp_path)
+            env_path = Path(state["artifacts"]["env_path"])
+            original = env_path.read_text(encoding="utf-8")
+            outside = tmp_path / "outside"
+            outside.mkdir()
+            env_path.write_text(
+                original.replace(
+                    f"SAFELINE_DIR={state['artifacts']['safeline_dir']}",
+                    f"SAFELINE_DIR={outside}",
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                docker_utils,
+                "run_docker",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    adapter._start(opts, state)
+            self.assertIn("does not match", str(raised.exception))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            adapter, opts, state = self._prepare(tmp_path)
+            env_path = Path(state["artifacts"]["env_path"])
+            lines = env_path.read_text(encoding="utf-8").splitlines()
+            tampered = [
+                "IMAGE_TAG=latest\r\nEVIL=1"
+                if line.startswith("IMAGE_TAG=")
+                else line
+                for line in lines
+            ]
+            env_path.write_text("\n".join(tampered) + "\n", encoding="utf-8")
+            with mock.patch.object(
+                docker_utils,
+                "run_docker",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    adapter._start(opts, state)
+            self.assertIn("control", str(raised.exception))
+
+
+class SafeLineConsoleTlsTests(unittest.TestCase):
+    def test_console_client_defaults_to_verified_loopback_without_proxies(
+        self,
+    ) -> None:
+        with self.assertRaises(PerfFailure):
+            _ConsoleClient("https://example.org:9443")
+        with self.assertRaises(PerfFailure):
+            _ConsoleClient("http://127.0.0.1:9443")
+        with self.assertRaises(PerfFailure):
+            _ConsoleClient("https://user:pass@127.0.0.1:9443")
+        client = _ConsoleClient("https://127.0.0.1:9443")
+        self.assertTrue(client._context.check_hostname)
+        self.assertEqual(client._context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertIsNone(client._pin)
+        self.assertFalse(
+            any(
+                isinstance(handler, urllib.request.ProxyHandler)
+                for handler in client.opener.handlers
+            )
+        )
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HTTP_PROXY": "http://proxy.invalid:8080",
+                "HTTPS_PROXY": "http://proxy.invalid:8080",
+            },
+        ):
+            proxied = _ConsoleClient("https://127.0.0.1:9443")
+        self.assertFalse(
+            any(
+                isinstance(handler, urllib.request.ProxyHandler)
+                for handler in proxied.opener.handlers
+            )
+        )
+
+    def test_console_client_pin_insecure_and_fingerprint_check(self) -> None:
+        pin = "a" * 64
+        client = _ConsoleClient(
+            "https://127.0.0.1:9443", cert_sha256="sha256:" + pin
+        )
+        self.assertEqual(client._pin, pin)
+        self.assertEqual(client._context.verify_mode, ssl.CERT_NONE)
+        self.assertFalse(client._context.check_hostname)
+        self.assertTrue(
+            any(
+                isinstance(handler, safeline_module._PinnedHTTPSHandler)
+                for handler in client.opener.handlers
+            )
+        )
+        with self.assertRaises(PerfFailure):
+            _ConsoleClient("https://127.0.0.1:9443", cert_sha256="not-hex")
+        with self.assertRaises(PerfFailure):
+            _ConsoleClient(
+                "https://127.0.0.1:9443",
+                ca_file="/nonexistent/safeline-ca.pem",
+            )
+        insecure = _ConsoleClient("https://[::1]:9443", allow_insecure=True)
+        self.assertEqual(insecure._context.verify_mode, ssl.CERT_NONE)
+        options = options_for(
+            Path("."),
+            env={"WAF_BENCH_SAFELINE_TLS_CERT_SHA256": pin},
+        )
+        env_client = _console_client_from_options(options, 9443)
+        self.assertEqual(env_client._pin, pin)
+
+        class FakeSock:
+            def __init__(self, der: bytes) -> None:
+                self.der = der
+
+            def getpeercert(self, binary_form: bool = False) -> bytes | dict[str, object]:
+                return self.der if binary_form else {}
+
+            def close(self) -> None:
+                return None
+
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+
+        def fake_connect(connection: http.client.HTTPSConnection) -> None:
+            connection.sock = FakeSock(b"cert-der")  # type: ignore[assignment]
+
+        mismatch = _PinnedHTTPSConnection(
+            "127.0.0.1",
+            9443,
+            context=context,
+            expected_sha256="0" * 64,
+        )
+        with mock.patch.object(
+            http.client.HTTPSConnection, "connect", fake_connect
+        ):
+            with self.assertRaises(ssl.SSLError):
+                mismatch.connect()
+        matching = _PinnedHTTPSConnection(
+            "127.0.0.1",
+            9443,
+            context=context,
+            expected_sha256=hashlib.sha256(b"cert-der").hexdigest(),
+        )
+        with mock.patch.object(
+            http.client.HTTPSConnection, "connect", fake_connect
+        ):
+            matching.connect()
+        self.assertIsNotNone(matching.sock)
+        matching.close()
+
+
+class NetTlsTests(unittest.TestCase):
+    def test_https_connection_uses_verified_default_context_and_hostname(
+        self,
+    ) -> None:
+        fake_raw = mock.Mock()
+        wrapped = mock.Mock()
+        wrapped.getpeercert.return_value = b"der"
+        context = mock.Mock()
+        context.wrap_socket.return_value = wrapped
+        with mock.patch.object(
+            net_utils.socket, "create_connection", return_value=fake_raw
+        ) as create_connection, mock.patch.object(
+            net_utils.ssl,
+            "create_default_context",
+            return_value=context,
+        ) as make_context, mock.patch.object(
+            net_utils.ssl,
+            "_create_unverified_context",
+            side_effect=AssertionError("unverified TLS context used"),
+        ):
+            conn, peer = net_utils._http_connection(
+                "127.0.0.1",
+                443,
+                timeout=2.0,
+                tls_server_name="console.example",
+            )
+        create_connection.assert_called_once_with(("127.0.0.1", 443), timeout=2.0)
+        make_context.assert_called_once_with()
+        context.wrap_socket.assert_called_once_with(
+            fake_raw, server_hostname="console.example"
+        )
+        self.assertEqual(peer, b"der")
+        self.assertIs(conn.sock, wrapped)
+
+
 class AaWafAdapterTests(unittest.TestCase):
     def test_set_client_header_buffers_normalizes_nginx_conf(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1665,6 +2034,113 @@ class AaWafAdapterTests(unittest.TestCase):
                 cleaned = adapter.cleanup(opts)
                 self.assertTrue(cleaned["cleanup"]["runtime_removed"])
                 self.assertFalse(opts.runtime_dir.exists())
+
+
+class AaWafArchiveLimitTests(unittest.TestCase):
+    def test_program_archive_member_count_depth_type_and_size_limits(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            many = tmp_path / "many.tar.gz"
+            make_gzip_tar(many, {"a": b"1", "b": b"2", "c": b"3"})
+            with mock.patch.object(aawaf_module, "_MAX_ARCHIVE_MEMBERS", 2):
+                with self.assertRaises(PerfFailure) as raised:
+                    extract_program_archive(many, tmp_path / "out-many")
+            self.assertIn("member count", str(raised.exception))
+
+            deep = tmp_path / "deep.tar.gz"
+            make_gzip_tar(deep, {"a/b/c/d/e": b"1"})
+            with mock.patch.object(aawaf_module, "_MAX_ARCHIVE_DEPTH", 4):
+                with self.assertRaises(PerfFailure) as raised:
+                    extract_program_archive(deep, tmp_path / "out-deep")
+            self.assertIn("depth", str(raised.exception))
+
+            large = tmp_path / "large.tar.gz"
+            make_gzip_tar(large, {"a": b"1234567890"})
+            with mock.patch.object(
+                aawaf_module, "_MAX_EXTRACT_MEMBER_BYTES", 5
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    extract_program_archive(large, tmp_path / "out-member")
+            self.assertIn("single-member", str(raised.exception))
+
+            with mock.patch.object(
+                aawaf_module, "_MAX_EXTRACT_BYTES", 5
+            ), mock.patch.object(
+                aawaf_module, "_MAX_EXTRACT_MEMBER_BYTES", 100
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    extract_program_archive(large, tmp_path / "out-total")
+            self.assertIn("total size", str(raised.exception))
+
+            special = tmp_path / "special.tar.gz"
+            with tarfile.open(special, "w:gz") as archive:
+                add_tar_file(archive, "console/.ver", b"7.9-test\n")
+                symlink = tarfile.TarInfo("escape-link")
+                symlink.type = tarfile.SYMTYPE
+                symlink.linkname = "/etc/passwd"
+                archive.addfile(symlink)
+            with self.assertRaises(PerfFailure) as raised:
+                inspect_program_archive(special)
+            self.assertIn("member type", str(raised.exception))
+            with self.assertRaises(PerfFailure) as raised:
+                extract_program_archive(special, tmp_path / "out-special")
+            self.assertIn("member type", str(raised.exception))
+
+    def test_nested_archive_temp_quota_members_time_and_symlink_limits(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            program = tmp_path / "program.tar.gz"
+            make_gzip_tar(program, {"console/.ver": b"7.9-test\n"})
+            with mock.patch.object(
+                aawaf_module, "_MAX_EXTRACT_MEMBER_BYTES", 4
+            ):
+                with self.assertRaises(PerfFailure):
+                    inspect_program_archive(program)
+            with mock.patch.object(
+                aawaf_module, "_MAX_ARCHIVE_SECONDS", 1.0
+            ), mock.patch.object(
+                aawaf_module.time,
+                "monotonic",
+                side_effect=[100.0, 1000.0],
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    inspect_program_archive(program)
+            self.assertIn("time limit", str(raised.exception))
+
+            config = b'{"architecture":"amd64","os":"linux"}'
+            inner = make_image_tar("btwaf-openresty:latest", config)
+            images = tmp_path / "images.tar.gz"
+            make_gzip_tar(images, {"btwaf-openresty:latest.tar": inner})
+            with mock.patch.object(aawaf_module, "_MAX_TMP_BYTES", 10):
+                with self.assertRaises(PerfFailure) as raised:
+                    inspect_image_archive(images)
+            self.assertIn("temporary directory", str(raised.exception))
+            with mock.patch.object(aawaf_module, "_MAX_TMP_BYTES", 10):
+                with self.assertRaises(PerfFailure):
+                    extract_image_archives(images, tmp_path / "images-out")
+            with mock.patch.object(aawaf_module, "_MAX_NESTED_MEMBERS", 1):
+                with self.assertRaises(PerfFailure) as raised:
+                    inspect_image_archive(images)
+            self.assertIn("member count", str(raised.exception))
+
+            inner_buffer = io.BytesIO()
+            with tarfile.open(fileobj=inner_buffer, mode="w") as archive:
+                add_tar_file(archive, "manifest.json", b"[]")
+                symlink = tarfile.TarInfo("inner-link")
+                symlink.type = tarfile.SYMTYPE
+                symlink.linkname = "/etc/passwd"
+                archive.addfile(symlink)
+            bad_images = tmp_path / "bad-images.tar.gz"
+            make_gzip_tar(
+                bad_images, {"bad.tar": inner_buffer.getvalue()}
+            )
+            with self.assertRaises(PerfFailure) as raised:
+                inspect_image_archive(bad_images)
+            self.assertIn("member type", str(raised.exception))
 
 
 class ModSecurityAdapterTests(unittest.TestCase):

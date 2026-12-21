@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -269,6 +270,7 @@ def download_file(
     destination: Path,
     *,
     timeout: float = 600.0,
+    max_seconds: float = 1800.0,
     max_bytes: int = 2 * 1024 * 1024 * 1024,
     allowed_hosts: Collection[str] | None = None,
     allowed_suffixes: Collection[str] = (),
@@ -287,6 +289,7 @@ def download_file(
     )
     digest = hashlib.sha256()
     size = 0
+    deadline = time.monotonic() + max_seconds
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -298,6 +301,11 @@ def download_file(
         ) as handle:
             temp_path = Path(handle.name)
             while True:
+                if time.monotonic() > deadline:
+                    raise PerfFailure(
+                        f"download from {redact_url(url)} exceeded the "
+                        f"{max_seconds}-second limit"
+                    )
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break

@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.cookiejar
+import http.client
+import ipaddress
 import json
 import os
 import re
 import secrets
 import socket
 import ssl
+import stat
 import string
 import time
+import urllib.parse
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -27,12 +32,13 @@ from .base import (
     env_value,
     image_evidence,
     is_exact_version,
-    read_json_safe,
+    read_regular_file_bytes,
     sha256_bytes,
     source_record,
     tag_version,
     utc_now,
     version_from_labels,
+    write_bytes_atomic,
     write_json_atomic,
 )
 
@@ -45,6 +51,8 @@ _VAR_TOKEN_RE = re.compile(
 _IMAGE_LINE_RE = re.compile(r"^\s*image:\s*(.+?)\s*$")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _RESET_PASSWORD_RE = re.compile(r"Initial password\s*[：:]\s*(\S+)")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV_SAFE_UNQUOTED_RE = re.compile(r"^[A-Za-z0-9_./:@%+,-]+$")
 SAFELINE_IMAGE_VARIABLES = frozenset(
     {
         "IMAGE_PREFIX",
@@ -127,17 +135,168 @@ def encrypt_login_password(password: str, aes_key: str) -> str:
     return base64.b64encode(iv_text.encode("ascii") + cipher).decode("ascii")
 
 
+def _normalize_cert_sha256(value: str) -> str:
+    text = value.strip().lower()
+    if text.startswith("sha256:"):
+        text = text[7:]
+    if not re.fullmatch(r"[0-9a-f]{64}", text):
+        raise PerfFailure(
+            "SafeLine console certificate SHA-256 pin must be 64 hex characters"
+        )
+    return text
+
+
+def _validate_console_base_url(base_url: str) -> str:
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+    except ValueError as exc:
+        raise PerfFailure("SafeLine console URL is invalid") from exc
+    if parsed.scheme.lower() != "https":
+        raise PerfFailure("SafeLine console URL must use https://")
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
+        raise PerfFailure("SafeLine console URL must not contain userinfo")
+    host = (parsed.hostname or "").lower()
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise PerfFailure(
+            "SafeLine console URL must connect directly to a loopback IP address"
+        ) from exc
+    if not address.is_loopback:
+        raise PerfFailure(
+            "SafeLine console URL must connect directly to a loopback IP address"
+        )
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        raise PerfFailure("SafeLine console URL must not contain a path or query")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise PerfFailure("SafeLine console URL has an invalid port") from exc
+    if port is None:
+        raise PerfFailure("SafeLine console URL is missing a port")
+    if address.version == 6:
+        return f"https://[{address}]:{port}"
+    return f"https://{address}:{port}"
+
+
+def _console_ssl_configuration(
+    *,
+    ca_file: str | None,
+    cert_sha256: str | None,
+    allow_insecure: bool,
+) -> tuple[ssl.SSLContext, str | None]:
+    try:
+        if cert_sha256:
+            pin = _normalize_cert_sha256(cert_sha256)
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            return context, pin
+        if ca_file:
+            path = Path(ca_file).expanduser()
+            if not path.is_file():
+                raise PerfFailure("SafeLine console TLS CA file was not found")
+            return ssl.create_default_context(cafile=str(path)), None
+        if allow_insecure:
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            return context, None
+        return ssl.create_default_context(), None
+    except PerfFailure:
+        raise
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        raise PerfFailure(
+            f"failed to configure SafeLine console TLS verification: {exc}"
+        ) from exc
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection that requires an exact leaf-certificate SHA-256."""
+
+    def __init__(
+        self,
+        *args: Any,
+        expected_sha256: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._expected_sha256 = expected_sha256
+        super().__init__(*args, **kwargs)
+
+    def connect(self) -> None:
+        super().connect()
+        if not self._expected_sha256:
+            return
+        der = self.sock.getpeercert(binary_form=True) if self.sock else None
+        actual = hashlib.sha256(der or b"").hexdigest()
+        if not secrets.compare_digest(actual, self._expected_sha256):
+            self.close()
+            raise ssl.SSLError(
+                "SafeLine console certificate fingerprint mismatch"
+            )
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context: ssl.SSLContext, expected_sha256: str) -> None:
+        super().__init__(context=context)
+        self._expected_sha256 = expected_sha256
+
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(
+            _PinnedHTTPSConnection,
+            req,
+            context=self._context,
+            expected_sha256=self._expected_sha256,
+        )
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: Any,
+        fp: Any,
+        code: int,
+        msg: Any,
+        headers: Any,
+        newurl: str,
+    ) -> Any:
+        raise PerfFailure("SafeLine console redirects are not allowed")
+
+
 class _ConsoleClient:
     """Small HTTPS client for the local SafeLine management console."""
 
-    def __init__(self, base_url: str) -> None:
-        self.base_url = base_url.rstrip("/")
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        ca_file: str | None = None,
+        cert_sha256: str | None = None,
+        allow_insecure: bool = False,
+    ) -> None:
+        self.base_url = _validate_console_base_url(base_url)
         self.cookies = http.cookiejar.CookieJar()
-        context = ssl._create_unverified_context()  # noqa: SLF001
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=context),
-            urllib.request.HTTPCookieProcessor(self.cookies),
+        context, pin = _console_ssl_configuration(
+            ca_file=ca_file,
+            cert_sha256=cert_sha256,
+            allow_insecure=allow_insecure,
         )
+        self._context = context
+        self._pin = pin
+        handlers: list[Any] = [
+            urllib.request.ProxyHandler({}),
+            _NoRedirectHandler(),
+            urllib.request.HTTPCookieProcessor(self.cookies),
+        ]
+        if pin is not None:
+            handlers.append(_PinnedHTTPSHandler(context, pin))
+        else:
+            handlers.append(urllib.request.HTTPSHandler(context=context))
+        self.opener = urllib.request.build_opener(*handlers)
 
     def request(
         self,
@@ -190,6 +349,23 @@ class _ConsoleClient:
         if "data" in parsed:
             return parsed["data"]
         return parsed
+
+
+def _console_client_from_options(
+    options: ResolveOptions,
+    mgt_port: int,
+) -> _ConsoleClient:
+    ca_file = env_value(options, "WAF_BENCH_SAFELINE_TLS_CA")
+    cert_pin = env_value(options, "WAF_BENCH_SAFELINE_TLS_CERT_SHA256")
+    allow_insecure = env_value(
+        options, "WAF_BENCH_SAFELINE_TLS_INSECURE"
+    ).lower() in {"1", "true", "yes", "on"}
+    return _ConsoleClient(
+        f"https://127.0.0.1:{mgt_port}",
+        ca_file=ca_file or None,
+        cert_sha256=cert_pin or None,
+        allow_insecure=allow_insecure,
+    )
 
 
 def _parse_probe(text: str) -> dict[str, str]:
@@ -584,17 +760,145 @@ def _scalar_from_plain(raw: str) -> Any:
     return text
 
 
+def _validate_env_value(key: str, value: Any) -> str:
+    if not isinstance(key, str) or not _ENV_KEY_RE.fullmatch(key):
+        raise PerfFailure(f"SafeLine env key is invalid: {key!r}")
+    text = "" if value is None else str(value)
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise PerfFailure(
+            f"SafeLine env value for {key} contains CR/LF or control characters"
+        )
+    return text
+
+
+def _encode_env_value(text: str) -> str:
+    if text == "":
+        return ""
+    if _ENV_SAFE_UNQUOTED_RE.fullmatch(text):
+        return text
+    if "'" not in text:
+        return "'" + text + "'"
+    escaped = (
+        text.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "$$")
+    )
+    return '"' + escaped + '"'
+
+
+def render_env_file(values: Mapping[str, Any]) -> str:
+    """Render a Compose env file after rejecting CR/LF and control chars."""
+
+    lines: list[str] = []
+    for key, value in values.items():
+        clean = _validate_env_value(key, value)
+        lines.append(f"{key}={_encode_env_value(clean)}")
+    return "\n".join(lines) + "\n"
+
+
 def _parse_env_file(text: str) -> dict[str, str]:
+    if any(ord(ch) < 0x20 and ch != "\n" for ch in text):
+        raise PerfFailure(
+            "SafeLine env file contains CR/LF or control characters"
+        )
     values: dict[str, str] = {}
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+    for lineno, raw_line in enumerate(text.split("\n"), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
             continue
-        key, sep, value = stripped.partition("=")
-        if not sep:
-            continue
-        values[key.strip()] = value.strip()
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, rest = line.partition("=")
+        key = key.strip()
+        if not sep or not _ENV_KEY_RE.fullmatch(key):
+            raise PerfFailure(
+                f"SafeLine env file has an invalid entry at line {lineno}"
+            )
+        if key in values:
+            raise PerfFailure(f"SafeLine env file duplicates key {key}")
+        rest = rest.lstrip(" \t")
+        if rest.startswith("'"):
+            end = rest.find("'", 1)
+            if end < 0:
+                raise PerfFailure(
+                    f"SafeLine env file has an unterminated quote at line {lineno}"
+                )
+            value = rest[1:end]
+            tail = rest[end + 1 :].strip()
+            if tail and not tail.startswith("#"):
+                raise PerfFailure(
+                    f"SafeLine env file has trailing data at line {lineno}"
+                )
+        elif rest.startswith('"'):
+            chars: list[str] = []
+            index = 1
+            closed = False
+            while index < len(rest):
+                ch = rest[index]
+                if ch == "\\":
+                    if index + 1 >= len(rest):
+                        raise PerfFailure(
+                            f"SafeLine env file has an invalid escape at line {lineno}"
+                        )
+                    nxt = rest[index + 1]
+                    if nxt in {'"', "\\"}:
+                        chars.append(nxt)
+                        index += 2
+                        continue
+                    raise PerfFailure(
+                        f"SafeLine env file has an invalid escape at line {lineno}"
+                    )
+                if ch == "$" and index + 1 < len(rest) and rest[index + 1] == "$":
+                    chars.append("$")
+                    index += 2
+                    continue
+                if ch == '"':
+                    closed = True
+                    index += 1
+                    break
+                chars.append(ch)
+                index += 1
+            if not closed:
+                raise PerfFailure(
+                    f"SafeLine env file has an unterminated quote at line {lineno}"
+                )
+            value = "".join(chars)
+            tail = rest[index:].strip()
+            if tail and not tail.startswith("#"):
+                raise PerfFailure(
+                    f"SafeLine env file has trailing data at line {lineno}"
+                )
+        else:
+            value = re.split(r"\s+#", rest, maxsplit=1)[0].strip()
+        values[key] = _validate_env_value(key, value)
     return values
+
+
+def read_env_file_nofollow(path: Path) -> dict[str, str]:
+    raw = read_regular_file_bytes(path, label="SafeLine env file")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise PerfFailure("SafeLine env file is not valid UTF-8") from exc
+    return _parse_env_file(text)
+
+
+def _read_json_regular(path: Path, *, label: str) -> Any | None:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise PerfFailure(f"failed to inspect {label}: {exc}") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise PerfFailure(
+            f"refusing to read symlink or non-regular file for {label}"
+        )
+    raw = read_regular_file_bytes(path, label=label)
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
 
 
 def _scrub_secret_values(text: str, secrets: list[str]) -> str:
@@ -1217,6 +1521,57 @@ def _path_within(child: str, parent: str) -> bool:
         return False
 
 
+def _ensure_real_directory(path: Path, *, label: str, mode: int | None = None) -> None:
+    path = Path(path)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise PerfFailure(f"failed to create {label}: {exc}") from exc
+        try:
+            info = os.lstat(path)
+        except OSError as exc:
+            raise PerfFailure(f"failed to inspect {label}: {exc}") from exc
+    except OSError as exc:
+        raise PerfFailure(f"failed to inspect {label}: {exc}") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise PerfFailure(
+            f"{label} must be a real directory and not a symlink"
+        )
+    if mode is not None:
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
+
+
+def _validate_safeline_dir(safeline_dir: Path, runtime_dir: Path) -> Path:
+    runtime_real = os.path.realpath(str(runtime_dir))
+    path = Path(safeline_dir)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        info = None
+    except OSError as exc:
+        raise PerfFailure(f"failed to inspect SAFELINE_DIR: {exc}") from exc
+    if info is not None and (
+        stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)
+    ):
+        raise PerfFailure(
+            "SAFELINE_DIR must be a real directory and not a symlink"
+        )
+    if ".." in path.parts:
+        raise PerfFailure("SAFELINE_DIR contains a disallowed path component")
+    real = os.path.realpath(str(path))
+    if real == runtime_real or not _path_within(real, runtime_real):
+        raise PerfFailure(
+            "SAFELINE_DIR must stay inside the SafeLine runtime directory"
+        )
+    return path
+
+
 def _validate_host_mount_source(
     source: str,
     *,
@@ -1746,14 +2101,31 @@ class SafeLineAdapter(BaseAdapter):
         cache_dir = self.cache_dir(options)
         cache_file = cache_dir / "compose.yaml"
         if options.offline or options.use_cache:
-            if not cache_file.is_file():
+            try:
+                cache_info = os.lstat(cache_file)
+            except FileNotFoundError:
                 raise PerfSkip(
                     "SafeLine compose cache is unavailable for offline resolution: "
                     f"{cache_file}"
+                ) from None
+            except OSError as exc:
+                raise PerfFailure(
+                    f"failed to inspect cached SafeLine compose: {exc}"
+                ) from exc
+            if stat.S_ISLNK(cache_info.st_mode) or not stat.S_ISREG(
+                cache_info.st_mode
+            ):
+                raise PerfFailure(
+                    "refusing to read symlink or non-regular cached SafeLine compose"
                 )
-            data = cache_file.read_bytes()
+            data = read_regular_file_bytes(
+                cache_file, label="cached SafeLine compose"
+            )
             digest = verify(data)
-            meta = read_json_safe(cache_file.with_name("compose.meta.json"))
+            meta = _read_json_regular(
+                cache_file.with_name("compose.meta.json"),
+                label="cached SafeLine compose metadata",
+            )
             if isinstance(meta, dict):
                 recorded = str(meta.get("sha256") or "").lower()
                 if recorded and recorded != digest.lower():
@@ -1783,10 +2155,7 @@ class SafeLineAdapter(BaseAdapter):
             allowed_suffixes=redirect_suffixes,
         )
         digest = verify(fetched.data)
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        temp = cache_file.with_name(f".compose.{os.getpid()}.tmp")
-        temp.write_bytes(fetched.data)
-        os.replace(temp, cache_file)
+        write_bytes_atomic(cache_file, fetched.data, mode=0o600)
         write_json_atomic(
             cache_file.with_name("compose.meta.json"),
             {
@@ -1927,8 +2296,11 @@ class SafeLineAdapter(BaseAdapter):
         except UnicodeDecodeError as exc:
             raise PerfFailure("SafeLine compose file is not valid UTF-8") from exc
         variables, overrides = self._variables(options, manifest)
+        for name, value in variables.items():
+            _validate_env_value(name, value)
         runtime_dir = self.runtime_dir(options)
         safeline_dir = runtime_dir / "safeline"
+        _validate_safeline_dir(safeline_dir, runtime_dir)
         policy_variables = self._complete_policy_variables(
             variables,
             safeline_dir=safeline_dir,
@@ -2136,8 +2508,25 @@ class SafeLineAdapter(BaseAdapter):
                 compose_bytes = Path(local).expanduser().resolve().read_bytes()
             else:
                 cache_file = self.cache_dir(options) / "compose.yaml"
-                if cache_file.is_file():
-                    compose_bytes = cache_file.read_bytes()
+                try:
+                    cache_info = os.lstat(cache_file)
+                except FileNotFoundError:
+                    cache_info = None
+                except OSError as exc:
+                    raise PerfFailure(
+                        f"failed to inspect cached SafeLine compose: {exc}"
+                    ) from exc
+                if cache_info is not None:
+                    if stat.S_ISLNK(cache_info.st_mode) or not stat.S_ISREG(
+                        cache_info.st_mode
+                    ):
+                        raise PerfFailure(
+                            "refusing to read symlink or non-regular cached "
+                            "SafeLine compose"
+                        )
+                    compose_bytes = read_regular_file_bytes(
+                        cache_file, label="cached SafeLine compose"
+                    )
         if compose_bytes is None:
             raise PerfFailure("SafeLine compose bytes are unavailable for prepare")
         try:
@@ -2172,6 +2561,11 @@ class SafeLineAdapter(BaseAdapter):
                 "with a SHA-256 pin or explicit trust"
             )
         safeline_dir = runtime_dir / "safeline"
+        _validate_safeline_dir(safeline_dir, runtime_dir)
+        _ensure_real_directory(
+            safeline_dir, label="SAFELINE_DIR"
+        )
+        _validate_safeline_dir(safeline_dir, runtime_dir)
 
         primary = resolution.get("image") or {}
         primary_ref = str(primary.get("ref") or "")
@@ -2199,11 +2593,7 @@ class SafeLineAdapter(BaseAdapter):
         env_values = {
             "SAFELINE_DIR": str(safeline_dir),
             "IMAGE_TAG": tag_value,
-            "MGT_PORT": str(
-                options.extra.get("mgt_port")
-                or env_value(options, "WAF_BENCH_SAFELINE_MGT_PORT")
-                or 9443
-            ),
+            "MGT_PORT": "",
             "POSTGRES_PASSWORD": _random_secret(32),
             "SUBNET_PREFIX": env_value(options, "WAF_BENCH_SAFELINE_SUBNET_PREFIX")
             or "172.22.222",
@@ -2218,6 +2608,21 @@ class SafeLineAdapter(BaseAdapter):
             "MGT_LICENSE_INTEGRITY_KEY": secrets.token_hex(16),
             "DETECTOR_AES_KEY": _random_secret(16),
         }
+        mgt_port_raw = (
+            options.extra.get("mgt_port")
+            or env_value(options, "WAF_BENCH_SAFELINE_MGT_PORT")
+            or 9443
+        )
+        try:
+            mgt_port = int(str(mgt_port_raw).strip())
+        except (TypeError, ValueError) as exc:
+            raise PerfFailure(
+                "SafeLine MGT_PORT must be an integer TCP port"
+            ) from exc
+        if not 1 <= mgt_port <= 65535:
+            raise PerfFailure("SafeLine MGT_PORT must be between 1 and 65535")
+        env_values["MGT_PORT"] = str(mgt_port)
+        env_text = render_env_file(env_values)
         policy_variables = self._complete_policy_variables(
             env_values,
             safeline_dir=safeline_dir,
@@ -2230,6 +2635,9 @@ class SafeLineAdapter(BaseAdapter):
         )
 
         resources = safeline_dir / "resources"
+        _ensure_real_directory(
+            resources, label="SafeLine resources directory"
+        )
         for name in (
             "run",
             "sock",
@@ -2240,10 +2648,24 @@ class SafeLineAdapter(BaseAdapter):
             "cache",
             "luigi",
         ):
-            (resources / name).mkdir(parents=True, exist_ok=True)
-        (resources / "postgres" / "data").mkdir(parents=True, exist_ok=True)
+            _ensure_real_directory(
+                resources / name,
+                label=f"SafeLine {name} directory",
+            )
+        _ensure_real_directory(
+            resources / "postgres", label="SafeLine postgres directory"
+        )
+        _ensure_real_directory(
+            resources / "postgres" / "data",
+            label="SafeLine postgres data directory",
+        )
+        logs_dir = safeline_dir / "logs"
+        _ensure_real_directory(logs_dir, label="SafeLine logs directory")
         for name in ("nginx", "detector"):
-            (safeline_dir / "logs" / name).mkdir(parents=True, exist_ok=True)
+            _ensure_real_directory(
+                logs_dir / name,
+                label=f"SafeLine {name} log directory",
+            )
         for name in ("run", "mgt", "postgres"):
             try:
                 os.chmod(resources / name, 0o700)
@@ -2270,20 +2692,17 @@ class SafeLineAdapter(BaseAdapter):
                 workers,
             )
         compose_path = runtime_dir / "compose.yaml"
-        compose_path.write_bytes(compose_bytes)
-        os.chmod(compose_path, 0o600)
+        write_bytes_atomic(compose_path, compose_bytes, mode=0o600)
 
         env_path = runtime_dir / ".env"
-        lines = [f"{key}={value}" for key, value in env_values.items()]
-        env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        os.chmod(env_path, 0o600)
+        write_bytes_atomic(env_path, env_text.encode("utf-8"), mode=0o600)
         write_json_atomic(
             runtime_dir / "launch.json",
             {
                 "compose": str(compose_path),
                 "env_file": str(env_path),
                 "safeline_dir": str(safeline_dir),
-                "mgt_port": int(env_values["MGT_PORT"]),
+                "mgt_port": mgt_port,
                 "compose_sha256": compose_digest,
             },
             mode=0o600,
@@ -2292,7 +2711,7 @@ class SafeLineAdapter(BaseAdapter):
             "compose_path": str(compose_path),
             "env_path": str(env_path),
             "safeline_dir": str(safeline_dir),
-            "mgt_port": int(env_values["MGT_PORT"]),
+            "mgt_port": mgt_port,
             "compose_sha256": compose_digest,
         }
         return state
@@ -2328,10 +2747,15 @@ class SafeLineAdapter(BaseAdapter):
                 "SafeLine compose/env files are missing; run prepare first"
             )
         try:
-            compose_bytes = compose_path.read_bytes()
+            compose_bytes = read_regular_file_bytes(
+                compose_path, label="SafeLine compose"
+            )
+            env_bytes = read_regular_file_bytes(
+                env_path, label="SafeLine env file"
+            )
             compose_text = compose_bytes.decode("utf-8")
-            env_text = env_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            env_text = env_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
             raise PerfFailure(
                 f"failed to read prepared SafeLine compose/env files: {exc}"
             ) from exc
@@ -2376,14 +2800,45 @@ class SafeLineAdapter(BaseAdapter):
                 "--compose-sha256 or --trust-compose"
             )
         env_map = _parse_env_file(env_text)
+        unknown_env_keys = sorted(
+            set(env_map) - set(SAFELINE_COMPOSE_VARIABLES)
+        )
+        if unknown_env_keys:
+            raise PerfFailure(
+                "SafeLine env file contains unexpected keys: "
+                + ", ".join(unknown_env_keys)
+            )
+        env_safeline_dir = env_map.get("SAFELINE_DIR", "")
+        if not env_safeline_dir:
+            raise PerfFailure("SafeLine env file is missing SAFELINE_DIR")
         safeline_dir = Path(
             str(
                 artifacts.get("safeline_dir")
-                or env_map.get("SAFELINE_DIR")
+                or env_safeline_dir
                 or (compose_path.parent / "safeline")
             )
         )
-        if env_map.get("SAFELINE_DIR") and Path(env_map["SAFELINE_DIR"]) != safeline_dir:
+        expected_runtime = Path(os.path.realpath(self.runtime_dir(options)))
+        runtime_dir = Path(
+            str(state.get("runtime_dir") or compose_path.parent)
+        )
+        if Path(os.path.realpath(runtime_dir)) != expected_runtime:
+            raise PerfFailure(
+                "SafeLine runtime directory does not match prepared state"
+            )
+        if (
+            Path(os.path.realpath(compose_path.parent)) != expected_runtime
+            or Path(os.path.realpath(env_path.parent)) != expected_runtime
+        ):
+            raise PerfFailure(
+                "SafeLine compose/env files are outside the runtime directory"
+            )
+        _validate_safeline_dir(safeline_dir, runtime_dir)
+        if (
+            Path(env_safeline_dir) != safeline_dir
+            or os.path.realpath(env_safeline_dir)
+            != os.path.realpath(str(safeline_dir))
+        ):
             raise PerfFailure(
                 "SafeLine env SAFELINE_DIR does not match prepared state"
             )
@@ -2419,14 +2874,23 @@ class SafeLineAdapter(BaseAdapter):
                 "SafeLine docker compose up failed"
                 + (f": {detail}" if detail else "")
             )
-        mgt_port = int(
-            (state.get("artifacts") or {}).get("mgt_port") or 9443
-        )
+        try:
+            mgt_port = int(
+                (state.get("artifacts") or {}).get("mgt_port") or 9443
+            )
+        except (TypeError, ValueError) as exc:
+            raise PerfFailure(
+                "prepared SafeLine MGT_PORT is invalid; run prepare again"
+            ) from exc
+        if not 1 <= mgt_port <= 65535:
+            raise PerfFailure(
+                "prepared SafeLine MGT_PORT is outside 1-65535; run prepare again"
+            )
         site_port_raw = options.extra.get("site_port")
         upstream_url = str(options.extra.get("upstream_url") or "").strip()
         if site_port_raw is not None and upstream_url:
             site_port = int(site_port_raw)
-            self._bootstrap_site(mgt_port, site_port, upstream_url)
+            self._bootstrap_site(options, mgt_port, site_port, upstream_url)
             return {
                 "ports": {
                     "management": mgt_port,
@@ -2443,13 +2907,14 @@ class SafeLineAdapter(BaseAdapter):
 
     def _bootstrap_site(
         self,
+        options: ResolveOptions,
         mgt_port: int,
         site_port: int,
         upstream_url: str,
     ) -> None:
         """Reset the disposable admin password and create a benchmark site."""
 
-        client = _ConsoleClient(f"https://127.0.0.1:{mgt_port}")
+        client = _console_client_from_options(options, mgt_port)
         deadline = time.time() + 120.0
         last_error = ""
         while time.time() < deadline:

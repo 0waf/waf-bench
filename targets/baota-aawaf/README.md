@@ -55,12 +55,14 @@ python3 scripts/targetctl.py cleanup baota-aawaf
 
 `prepare` downloads (or reads) both packages, validates them, and safely
 extracts the cloudwaf tree and nested image archives into an external runtime
-workspace. It rejects absolute paths, `..` segments, and symlinks that escape
-the workspace. `start` loads the nested image archives with `docker load`,
-starts the MySQL and OpenResty containers using dynamically discovered repo
-tags, and records their names for `status`/`stop`. `cleanup` removes the
-adapter-owned containers and runtime workspace while preserving the package
-cache.
+workspace. It rejects absolute paths, `..` segments, any member that is not a
+regular file or directory, and archives that exceed hard limits on total and
+per-member bytes, member count, path depth, nested archive count,
+temporary-directory bytes, or processing time. `start` loads the nested image
+archives with `docker load`, starts the MySQL and OpenResty containers using
+dynamically discovered repo tags, and records their names for
+`status`/`stop`. `cleanup` removes the adapter-owned containers and runtime
+workspace while preserving the package cache.
 
 ## Host requirements and ports
 
@@ -70,6 +72,9 @@ cache.
 - Roughly 1.5 GiB for packages/extracted files plus loaded images, at least
   2 GiB RAM, and a writable external runtime directory.
 - Network access to `download.bt.cn` for online resolution.
+- Host-network exposure: the package's OpenResty/console templates can bind
+  all host interfaces; run on an isolated workstation or restrict
+  non-loopback access to host-network ports with the host firewall.
 
 Only one benchmark target may run at a time; the persistent lease rejects
 starting another target until `stop` or `cleanup`.
@@ -79,10 +84,10 @@ starting another target until `stop` or `cleanup`.
 `scripts/bench-four-targets.py` passes an allocated `site_port` and a
 disposable `upstream_url` to the adapter. Before starting OpenResty, the
 adapter moves the package's default 80/443 vhost templates aside and writes a
-benchmark vhost on the allocated port forwarding to the disposable upstream.
-MySQL is published only on a loopback port. The official packages are still
-never copied into this repository; unit tests use tiny temporary archives and
-mocked Docker calls only.
+benchmark vhost listening on `127.0.0.1:<site_port>` and forwarding to the
+loopback disposable upstream. MySQL is published only on a loopback port. The
+official packages are still never copied into this repository; unit tests use
+tiny temporary archives and mocked Docker calls only.
 
 ## Benchmark runtime profile
 

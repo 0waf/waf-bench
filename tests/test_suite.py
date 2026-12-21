@@ -86,7 +86,8 @@ class AaWafVhostTests(unittest.TestCase):
             self.assertEqual(result.name, "99-waf-bench.conf")
             self.assertTrue(result.is_file())
             content = result.read_text(encoding="utf-8")
-            self.assertIn("listen 18083;", content)
+            self.assertIn("listen 127.0.0.1:18083;", content)
+            self.assertNotIn("listen 18083;", content)
             self.assertIn("server 192.0.2.10:18084;", content)
             self.assertIn("keepalive 128;", content)
             self.assertIn("proxy_pass http://waf_bench_upstream;", content)
@@ -113,6 +114,13 @@ class SuiteHelperTests(unittest.TestCase):
         self.assertEqual(suite.parse_memory_kib("0B"), 0.0)
         self.assertIsNone(suite.parse_memory_kib("weird"))
         self.assertIsNone(suite.parse_memory_kib("1XB"))
+
+    def test_allocate_port_defaults_to_loopback(self) -> None:
+        with mock.patch.object(
+            suite, "net_allocate_ports", return_value=[23456]
+        ) as allocate:
+            self.assertEqual(suite.allocate_port(), 23456)
+        self.assertEqual(allocate.call_args.kwargs["bind"], "127.0.0.1")
 
     def test_metrics_from_replay_uses_full_conservative_medians(self) -> None:
         def run(rps: float, detection: float, fp: float, accuracy: float):

@@ -50,15 +50,23 @@ check_forbidden_patterns() {
     done
 
     local matches
-    for pattern in "${forbidden_patterns[@]}"; do
-        if matches="$(git grep -I -n -F -e "$pattern" -- . 2>/dev/null)"; then
-            while IFS= read -r line; do
-                [[ -n "$line" ]] || continue
-                err "forbidden pattern '$pattern' at $line"
-                failures=$((failures + 1))
-            done <<< "$matches"
+    if ! matches="$(python3 -B "$repo_root/tools/check_public_boundary.py" "$repo_root" 2>&1)"; then
+        if [[ -z "$matches" ]]; then
+            err "public-boundary content scanner failed"
+            failures=$((failures + 1))
         fi
-    done
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            err "$line"
+            failures=$((failures + 1))
+        done <<< "$matches"
+    elif [[ -n "$matches" ]]; then
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            err "$line"
+            failures=$((failures + 1))
+        done <<< "$matches"
+    fi
     printf '  scanned %d tracked files against %d forbidden patterns\n' \
         "${#tracked_paths[@]}" "${#forbidden_patterns[@]}"
 }

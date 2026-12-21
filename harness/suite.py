@@ -237,7 +237,7 @@ def docker_network_subnets() -> list[str]:
 
 def allocate_port(
     *,
-    bind: str = "0.0.0.0",
+    bind: str = "127.0.0.1",
     forbidden: tuple[int, ...] = _DEFAULT_FORBIDDEN_PORTS,
 ) -> int:
     try:
@@ -651,8 +651,8 @@ def measure_target(
     if target_id not in TARGET_ORDER:
         raise UsageError(f"unknown target: {target_id}")
     adapter = get_adapter(target_id)
-    target_port = allocate_port(bind="0.0.0.0")
-    if target_id in {"safeline", "baota-aawaf"}:
+    target_port = allocate_port(bind="127.0.0.1")
+    if target_id == "safeline":
         if context.lan_ip is None:
             context.lan_ip = local_ipv4()
         upstream_host = context.lan_ip
@@ -660,13 +660,13 @@ def measure_target(
         upstream_host = "127.0.0.1"
     upstream_port = allocate_port(bind=upstream_host)
     ssl_port = (
-        allocate_port(bind="0.0.0.0")
+        allocate_port(bind="127.0.0.1")
         if target_id == "nginx-modsecurity"
         else None
     )
     extra: dict[str, Any] = {}
     if target_id == "safeline":
-        extra["mgt_port"] = allocate_port(bind="0.0.0.0")
+        extra["mgt_port"] = allocate_port(bind="127.0.0.1")
     if target_id == "baota-aawaf":
         extra["mysql_port"] = allocate_port(bind="127.0.0.1")
     options = _target_options(
@@ -713,6 +713,13 @@ def measure_target(
             f"[{target_id}] starting disposable upstream on "
             f"{upstream_host}:{upstream_port}"
         )
+        if upstream_host not in {"127.0.0.1", "::1"}:
+            log(
+                f"[{target_id}] SafeLine console rejects loopback upstreams; "
+                f"upstream is bound to {upstream_host}:{upstream_port} for "
+                "this run only. Restrict host-network access with a firewall "
+                "or run the benchmark on an isolated workstation/network."
+            )
         upstream = start_disposable_upstream(
             context.upstream_bin,
             host=upstream_host,

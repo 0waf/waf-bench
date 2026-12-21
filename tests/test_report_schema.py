@@ -32,6 +32,7 @@ from harness.report_schema import (
     compute_completeness,
     find_forbidden_urls,
     validate_manifest,
+    validate_report_url,
     validate_site_index,
     validate_summary,
 )
@@ -44,6 +45,7 @@ SHA_C = "sha256:" + "c" * 64
 SHA_D = "sha256:" + "d" * 64
 SHA_E = "sha256:" + "e" * 64
 SHA_F = "sha256:" + "f" * 64
+SHA_G = "sha256:" + "7" * 64
 BARE_B = "b" * 64
 BARE_C = "c" * 64
 BARE_E = "e" * 64
@@ -247,6 +249,34 @@ def make_raw_summary() -> dict[str, object]:
                     "version": "1.0-test",
                     "image_id": SHA_C,
                     "digest": SHA_C,
+                },
+                {
+                    "role": "tengine",
+                    "ref": "example.invalid/safeline-tengine:test",
+                    "version": "v2.0.0-test",
+                    "image_id": SHA_D,
+                    "digest": SHA_D,
+                },
+                {
+                    "role": "luigi",
+                    "ref": "example.invalid/safeline-luigi:test",
+                    "version": "v2.0.0-test",
+                    "image_id": SHA_E,
+                    "digest": SHA_E,
+                },
+                {
+                    "role": "fvm",
+                    "ref": "example.invalid/safeline-fvm:test",
+                    "version": "v2.0.0-test",
+                    "image_id": SHA_F,
+                    "digest": SHA_F,
+                },
+                {
+                    "role": "chaos",
+                    "ref": "example.invalid/safeline-chaos:test",
+                    "version": "v2.0.0-test",
+                    "image_id": SHA_G,
+                    "digest": SHA_G,
                 },
             ],
             "image": {
@@ -729,11 +759,13 @@ class ReportValidationTests(unittest.TestCase):
         )
 
     def test_private_repository_urls_are_rejected(self) -> None:
+        gh = "github." + "com"
         raw = make_raw_summary()
+        private_url = "https://" + gh + "/0waf/" + "lib" + "waf"
         raw["provenance"]["inputs"].append(
             {
                 "kind": "doc",
-                "path": "https://github.com/0waf/" + "lib" + "waf",
+                "path": private_url,
                 "sha256": "1" * 64,
             }
         )
@@ -743,18 +775,231 @@ class ReportValidationTests(unittest.TestCase):
             any("private/non-public" in error for error in result.errors),
             result.errors,
         )
+        unknown_url = "https://" + gh + "/0waf/nonexistent"
         self.assertIn(
-            "https://github.com/0waf/nonexistent",
-            find_forbidden_urls("see https://github.com/0waf/nonexistent"),
+            unknown_url,
+            find_forbidden_urls("see " + unknown_url),
         )
         self.assertEqual(
-            find_forbidden_urls("see https://github.com/0waf/waf-bench"), []
+            find_forbidden_urls("see https://" + gh + "/0waf/waf-bench"), []
         )
         private_slug = "waf-rule-" + "manager"
+        private_slug_url = "https://" + gh + "/0waf/" + private_slug
         self.assertIn(
-            f"https://github.com/0waf/{private_slug}",
-            find_forbidden_urls(f"https://github.com/0waf/{private_slug}"),
+            private_slug_url,
+            find_forbidden_urls(private_slug_url),
         )
+
+    def test_forbidden_url_normalization_variants(self) -> None:
+        gh = "github." + "com"
+        raw_gh = "raw." + "githubusercontent." + "com"
+        api_gh = "api." + gh
+        private_slug = "lib" + "waf"
+        unknown_slug = "some-private-" + "repo"
+        bypass_cases = (
+            "https://" + gh + ":443/0waf/" + private_slug,
+            "https://" + gh + "./0waf/" + private_slug,
+            "https://" + gh + "/0waf/%6cibwaf",
+            "https://" + gh + "/0waf/%77af-bench/%2e%2e/%6cibwaf",
+            "https://" + gh + "//0waf//" + private_slug,
+            "HTTPS://" + gh.upper() + ":443/0waf/" + unknown_slug,
+            "https://www." + gh + "/0waf/" + unknown_slug,
+            "https://" + raw_gh + "/0waf/" + unknown_slug + "/main/README.md",
+            "https://" + api_gh + "/repos/0waf/" + unknown_slug,
+            "https://codeload." + gh + "/0waf/" + private_slug + "/tar.gz",
+            "git@" + gh + ":0waf/" + unknown_slug + ".git",
+            "https://" + gh + "/0waf/%6cibwaf/%2e%2e/README",
+        )
+        for candidate in bypass_cases:
+            with self.subTest(candidate=candidate):
+                self.assertTrue(find_forbidden_urls(candidate))
+        allowed_cases = (
+            "https://" + gh + "/0waf/waf-bench",
+            "https://" + gh + ":443/0waf/0waf.git",
+            "https://" + raw_gh + "/0waf/waf-bench/main/file",
+            "https://" + api_gh + "/repos/0waf/0waf-site",
+            "https://" + gh + "/another-org/" + private_slug,
+            "https://example.org/0waf/" + unknown_slug,
+        )
+        for candidate in allowed_cases:
+            with self.subTest(candidate=candidate):
+                self.assertEqual(find_forbidden_urls(candidate), [])
+
+    def test_report_url_rejects_non_public_hosts_and_userinfo(self) -> None:
+        rejected = (
+            "https://169.254.169.254/latest/meta-data/",
+            "https://127.0.0.1/report",
+            "https://10.0.0.1/report",
+            "https://172.16.0.1/report",
+            "https://192.168.1.1/report",
+            "https://100.64.0.1/report",
+            "https://0.0.0.0/report",
+            "https://224.0.0.1/report",
+            "https://240.0.0.1/report",
+            "https://255.255.255.255/report",
+            "https://127.1/report",
+            "https://2130706433/report",
+            "https://0177.0.0.1/report",
+            "https://[::1]/report",
+            "https://[::]/report",
+            "https://[fc00::1]/report",
+            "https://[fe80::1]/report",
+            "https://[ff02::1]/report",
+            "https://[::ffff:127.0.0.1]/report",
+            "https://[::ffff:8.8.8.8]/report",
+            "https://localhost./report",
+            "https://localhost.localdomain/report",
+            "https://app.local./report",
+            "https://svc.internal/report",
+            "https://user@example.com/report",
+            "https://user:pass@example.com/report",
+            "https://@example.com/report",
+            "http://example.com/report",
+            "https://example.com:bad/report",
+            "https:///missing-host",
+        )
+        for candidate in rejected:
+            with self.subTest(candidate=candidate):
+                self.assertIsNotNone(validate_report_url(candidate), candidate)
+        accepted = (
+            "https://example.com/report",
+            "https://example.com./report",
+            "https://8.8.8.8/report",
+            "https://[2606:4700:4700::1111]/report",
+            "https://github.com/0waf/waf-bench",
+        )
+        for candidate in accepted:
+            with self.subTest(candidate=candidate):
+                self.assertIsNone(validate_report_url(candidate), candidate)
+        entry = build_site_entry(
+            finalized(make_raw_summary()),
+            "1" * 64,
+            report_path="reports/test-run-0001/summary.json",
+        )
+        entry["reportUrl"] = "https://169.254.169.254/latest/meta-data/"
+        site_errors = validate_site_index([entry])
+        self.assertTrue(
+            any("reportUrl" in error for error in site_errors), site_errors
+        )
+        entry["reportUrl"] = "https://example.com/report"
+        self.assertEqual(validate_site_index([entry]), [])
+
+    def test_target_evidence_cross_field_invariants(self) -> None:
+        raw = make_raw_summary()
+        raw["targets"][1]["images"] = [
+            item
+            for item in raw["targets"][1]["images"]
+            if item.get("role") != "tengine"
+        ]
+        result = validate_summary(finalized(raw))
+        self.assertFalse(result.complete)
+        self.assertTrue(
+            any("required SafeLine component roles" in error for error in result.errors),
+            result.errors,
+        )
+
+        raw = make_raw_summary()
+        safeline = raw["targets"][1]
+        safeline["images"].append(
+            copy.deepcopy(next(
+                item for item in safeline["images"] if item["role"] == "detector"
+            ))
+        )
+        result = validate_summary(finalized(raw))
+        self.assertTrue(
+            any("duplicate SafeLine role" in error for error in result.errors),
+            result.errors,
+        )
+
+        raw = make_raw_summary()
+        raw["targets"][1]["digest"] = SHA_B
+        result = validate_summary(finalized(raw))
+        self.assertTrue(
+            any("must match" in error and "digest" in error for error in result.errors),
+            result.errors,
+        )
+
+        raw = make_raw_summary()
+        raw["targets"][0]["version"] = "v9.9.9-test"
+        result = validate_summary(finalized(raw))
+        self.assertTrue(
+            any("must match" in error and "version" in error for error in result.errors),
+            result.errors,
+        )
+
+        raw = make_raw_summary()
+        raw["targets"][2]["resident"]["version"] = "8.0-test"
+        result = validate_summary(finalized(raw))
+        self.assertTrue(
+            any("resident.version must match" in error for error in result.errors),
+            result.errors,
+        )
+
+    def test_synthetic_counts_and_worker_relationships(self) -> None:
+        raw = make_raw_summary()
+        raw["synthetic"] = summary_synthetic()
+        raw["synthetic"]["scenarios"]["benign_get"]["0waf"]["status_counts"] = {
+            "200": 1
+        }
+        result = validate_summary(finalized(raw))
+        self.assertTrue(
+            any("status_counts must sum to completed_requests" in error for error in result.errors),
+            result.errors,
+        )
+
+        raw = make_raw_summary()
+        raw["synthetic"] = summary_synthetic()
+        raw["synthetic"]["worker_processes"]["0waf"] = 7
+        raw["synthetic"]["sha256"] = canonical_json_sha256(
+            {
+                key: value
+                for key, value in raw["synthetic"].items()
+                if key != "sha256"
+            }
+        )
+        result = validate_summary(finalized(raw))
+        self.assertTrue(
+            any(
+                "synthetic.worker_processes.0waf must match" in error
+                for error in result.errors
+            ),
+            result.errors,
+        )
+
+        raw = make_raw_summary()
+        raw["native_nginx"] = native_baseline()
+        raw["native_nginx"]["synthetic"]["worker_processes"] = 7
+        result = validate_summary(finalized(raw))
+        self.assertTrue(
+            any(
+                "native_nginx.synthetic.worker_processes must match" in error
+                for error in result.errors
+            ),
+            result.errors,
+        )
+
+    def test_report_markdown_escapes_untrusted_values(self) -> None:
+        raw = make_raw_summary()
+        payload = (
+            "<script>alert('x')</script> "
+            "[click](https://evil.example/x) | `code` *bold* _em_ ![](x) "
+            "\\tail\n# Injected heading"
+        )
+        raw["targets"][0]["product"] = payload
+        raw["targets"][0]["source"]["reference"] = payload
+        raw["provenance"]["tool"] = payload
+        raw["datasets"][0]["source"] = payload
+        summary = finalized(raw)
+        self.assertEqual(validate_summary(summary).errors, [])
+        markdown = report_helpers.render_markdown_report(summary)
+        self.assertNotIn("<script", markdown)
+        self.assertNotIn("[click](", markdown)
+        self.assertNotIn("`code`", markdown)
+        self.assertNotIn("\n# Injected heading", markdown)
+        self.assertIn("&lt;script&gt;", markdown)
+        self.assertIn("&#124;", markdown)
+        self.assertIn("\\[click\\]", markdown)
+        self.assertIn("\\`code\\`", markdown)
 
 
 class ReportBundleTests(unittest.TestCase):

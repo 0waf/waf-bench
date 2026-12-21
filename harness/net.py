@@ -77,12 +77,21 @@ def _http_connection(
     *,
     timeout: float,
     tls_server_name: str | None,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> tuple[http.client.HTTPConnection, bytes | None]:
     if tls_server_name is None:
         return http.client.HTTPConnection(host, port, timeout=timeout), None
-    context = ssl._create_unverified_context()  # noqa: SLF001
+    context = (
+        ssl_context
+        if ssl_context is not None
+        else ssl.create_default_context()
+    )
     raw = socket.create_connection((host, port), timeout=timeout)
-    wrapped = context.wrap_socket(raw, server_hostname=tls_server_name)
+    try:
+        wrapped = context.wrap_socket(raw, server_hostname=tls_server_name)
+    except BaseException:
+        raw.close()
+        raise
     peer = wrapped.getpeercert(binary_form=True)
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     conn.sock = wrapped
@@ -97,6 +106,7 @@ def http_request(
     body: bytes | str | None = None,
     timeout: float = 10.0,
     tls_server_name: str | None = None,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> HTTPResult:
     parsed = urllib.parse.urlsplit(url)
     host = parsed.hostname or "127.0.0.1"
@@ -122,6 +132,7 @@ def http_request(
         port,
         timeout=timeout,
         tls_server_name=effective_tls,
+        ssl_context=ssl_context,
     )
     try:
         conn.request(method, path, body=body_bytes, headers=request_headers)

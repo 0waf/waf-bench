@@ -154,15 +154,30 @@ latest sources online (or uses the same environment overrides as
 `--0waf-image` or its default image. Pin the published 0waf tag when the
 floating `0waf/0waf:latest` tag does not exist in the registry.
 
-For each target it allocates free ports, starts a disposable upstream, starts
-the target, runs allow/block smoke checks, replays the full BlazeHTTP corpus
-with `replay`, runs the synthetic GET/POST scenarios with `loadgen`, samples
-target container memory with `docker stats`, and cleans up. SafeLine CE site
-bootstrap uses the local console API; aaWAF writes a benchmark vhost on the
-allocated port and moves the package's default 80/443 vhosts aside. SafeLine
-and aaWAF receive a non-loopback host IPv4 upstream because SafeLine rejects
-loopback upstream addresses. The SafeLine compose subnet is selected
+For each target it allocates free loopback ports, starts a disposable upstream,
+starts the target, runs allow/block smoke checks, replays the full BlazeHTTP
+corpus with `replay`, runs the synthetic GET/POST scenarios with `loadgen`,
+samples target container memory with `docker stats`, and cleans up. SafeLine
+CE site bootstrap uses the local console API; aaWAF moves the package's
+default 80/443 vhosts aside and writes a benchmark vhost that listens only on
+`127.0.0.1:<site-port>`. 0waf, ModSecurity, and aaWAF use loopback upstreams;
+SafeLine receives a non-loopback host IPv4 upstream only because its console
+rejects loopback upstream addresses. The SafeLine compose subnet is selected
 automatically unless `WAF_BENCH_SAFELINE_SUBNET_PREFIX` is set.
+
+The disposable Go upstream enforces connection and body limits by default
+(256 connections, 4 MiB per request, 4 GiB per connection, 1 TiB process
+budget, 15s idle timeout). Host-network targets (SafeLine Tengine, aaWAF
+OpenResty/console, and the official ModSecurity nginx image) can still bind
+all interfaces from their upstream templates; run the benchmark on an
+isolated workstation/namespace or apply the firewall guidance in
+[limitations.md](limitations.md#host-network-exposure-and-isolation).
+
+SafeLine's local console client verifies TLS by default, connects directly to
+a loopback IP (no environment proxies/redirects), and accepts explicit
+self-signed console configuration through `WAF_BENCH_SAFELINE_TLS_CA`,
+`WAF_BENCH_SAFELINE_TLS_CERT_SHA256`, or the controlled
+`WAF_BENCH_SAFELINE_TLS_INSECURE=1` opt-in.
 
 Useful options:
 

@@ -27,6 +27,11 @@ images, or rules into this repository.
   `build`/`extends`/`include`, host `env_file`/`configs`/`secrets`,
   `seccomp`/AppArmor `unconfined`, and equivalent escape configurations. The
   prepared compose hash is re-verified before startup.
+- **Env and temp-file safety**: `.env` values reject CR/LF and control
+  characters and use Compose env-file quoting; `.env`, compose, cache, and
+  launch files are created atomically with `0600` permissions via
+  unpredictable temporary files, cache reads reject symlinks, and
+  `SAFELINE_DIR` must remain inside the runtime directory.
 - **Variables**: only explicit SafeLine compose variables
   (`IMAGE_PREFIX`, `IMAGE_TAG`, `ARCH_SUFFIX`, `REGION`, `RELEASE`,
   `POSTGRES_IMAGE`, `SAFELINE_DIR`, `MGT_PORT`, `POSTGRES_PASSWORD`,
@@ -70,13 +75,14 @@ prepared state (or accepts an explicit pin for a fresh prepare).
 
 `prepare` downloads the official compose into the local external runtime
 directory (not the repository), resolves/pulls component images, reads the
-exact version, creates the Safeline data/log directories, and writes a 0600
-env file containing randomly generated secrets. `start` runs Docker Compose
-against that downloaded compose file only after re-checking its recorded hash
-and security policy. Docker Compose is invoked with a minimal process
-environment that omits host secrets. `stop` runs compose down and releases
-the single-target lease. `cleanup` also removes the adapter-owned runtime
-directory, while leaving pulled images and the local compose cache.
+exact version, creates the Safeline data/log directories, and atomically
+writes a 0600 env file containing randomly generated secrets. `start` runs
+Docker Compose against that downloaded compose file only after re-checking
+its recorded hash and security policy. Docker Compose is invoked with a
+minimal process environment that omits host secrets. `stop` runs compose down
+and releases the single-target lease. `cleanup` also removes the
+adapter-owned runtime directory, while leaving pulled images and the local
+compose cache.
 
 ## Host requirements and ports
 
@@ -88,6 +94,9 @@ directory, while leaving pulled images and the local compose cache.
 - Disk space for seven official component images and Safeline data.
 - Outbound HTTPS to the official compose URL and image registry for online
   resolution (unless using offline overrides).
+- Host-network exposure: Tengine/console ports can be reachable from other
+  hosts; run on an isolated workstation or restrict non-loopback access to
+  80/443/9443 with the host firewall.
 
 Only one benchmark target may be active at a time; a persistent lease in the
 ignored run-state directory rejects starting another target until `stop` or
@@ -104,3 +113,10 @@ waits for that port before measuring. It selects an unused private `/24` for
 the compose bridge unless `WAF_BENCH_SAFELINE_SUBNET_PREFIX` is set. Do not
 commit SafeLine images, downloaded compose content, rules, or generated
 secrets.
+
+The local console client connects only to a loopback IP, ignores environment
+proxies and redirects, and verifies TLS with `ssl.create_default_context()`
+by default. For a self-signed local console, provide an explicit CA
+(`WAF_BENCH_SAFELINE_TLS_CA`), a leaf certificate SHA-256 pin
+(`WAF_BENCH_SAFELINE_TLS_CERT_SHA256`), or the explicit controlled opt-in
+`WAF_BENCH_SAFELINE_TLS_INSECURE=1`.

@@ -74,6 +74,21 @@ Every target entry contains:
 - `missing_evidence`: must be empty for completion
 - `resolved_at`: ISO-8601 timestamp
 
+Cross-field invariants bind `version`/`digest` to their primary evidence:
+
+- 0waf and ModSecurity `image` records must match the target digest/version;
+- SafeLine `images` must contain each required role (`mgt`, `detector`,
+  `tengine`, `luigi`, `fvm`, `chaos`, `postgres`) exactly once, with `mgt`
+  matching the target digest/version and `detector` matching the rules
+  version/digest; a supplied primary `image` must match the `mgt` record;
+- aaWAF target digest must match `packages.cloudwaf.sha256`, target version
+  must match `version_file.value` and `resident.version`, `rules.version` must
+  match `resident.engine_version` / `rules.version_file.value`, and image
+  records with
+  `digest_kind=image_id` must match their image ID;
+- `version_evidence` must mention the target version, and full image records
+  must agree with any supplied `repo_digest`.
+
 ## Metrics semantics
 
 Each target's metrics object contains:
@@ -115,9 +130,11 @@ reference, not a WAF capability claim.
 - Each scenario target records `requests_per_sec`, `elapsed_seconds`,
   `total_requests`, `completed_requests`, `error_count`, `status_counts`,
   and `latency_ms` (`mean`, `p50`, `p95`, `p99`), and requires
-  `total_requests == completed_requests + error_count`.
+  `total_requests == completed_requests + error_count`; the sum of
+  `status_counts` must equal `completed_requests`.
 - `worker_processes` records the observed worker count for all four targets;
-  `rawResults` records the SHA-256 of each target's raw synthetic file.
+  those counts must match `provenance.scenario.observed_worker_processes`,
+  and `rawResults` records the SHA-256 of each target's raw synthetic file.
 - `sha256` is the SHA-256 of the canonical JSON serialization of the
   `synthetic` object with `sha256` removed (sorted keys, compact separators,
   matching `0waf-site`'s `canonicalJson`).
@@ -132,7 +149,9 @@ A report is `complete` only when all of these hold:
    immutable digest, source evidence, resident/rules versions, version
    evidence, and no `missing_evidence`.
 3. Target-specific evidence is valid (0waf rules hash, SafeLine all component
-   images, aaWAF package hashes/`.ver`/image IDs, ModSecurity version/count).
+   images and unique required roles, aaWAF package hashes/`.ver`/image IDs,
+   ModSecurity version/count) and target `version`/`digest` values match their
+   primary image/package/version evidence.
 4. `ruleset` is present with a 64-hex SHA-256 matching the 0waf target rules.
 5. BlazeHTTP dataset is present with exact version, source, samples, 64-hex
    SHA-256, and valid `full`/`effective` scopes (effective counts never exceed
@@ -143,7 +162,8 @@ A report is `complete` only when all of these hold:
    and observed worker counts for all four targets that are readable and equal
    to the configured value; `hashes` pins ruleset, datasets, and raw results
    with safe relative paths. When `synthetic` is present, its canonical
-   `sha256` and worker counts must be valid.
+   `sha256`, status-count totals, and worker counts must be valid and
+   consistent with provenance.
 8. No string in the report links to a private or non-public `0waf` repository.
 
 If any requirement fails, `complete` is false and `status` is `partial`.
@@ -188,8 +208,15 @@ The site validator requires exactly four `versions` entries in order, exact
 non-placeholder versions, valid SHA-256 digests/hashes, safe relative
 `reportPath` or public HTTPS `reportUrl`, non-empty six environment fields, and
 observed worker counts and synthetic canonical hashes when present, and no
-private/non-public `0waf` repository URLs. `validate_site_index` in
-`harness/report_schema.py` implements the same rules locally.
+private/non-public `0waf` repository URLs. `reportUrl` rejects embedded
+userinfo, localhost/internal suffixes, and any loopback, private,
+link-local, unspecified, multicast, reserved, or IPv4-mapped IPv6 address.
+Public-boundary URL checks normalize host case, trailing DNS dots, default
+ports, percent-encoding, and duplicate slashes before applying the public
+repository allowlist. Generated `report.md` cells escape HTML and Markdown
+metacharacters so untrusted versions, sources, and notes cannot inject links,
+HTML, or table columns. `validate_site_index` in `harness/report_schema.py`
+implements the same rules locally.
 
 ## CLI behavior
 

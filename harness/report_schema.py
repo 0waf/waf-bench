@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import datetime as _dt
+import ipaddress
 import math
 import re
+import socket
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -60,16 +62,16 @@ _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 _PUBLIC_0WAF_REPOS = frozenset({"0waf", "waf-bench", "0waf-site"})
-_FORBIDDEN_0WAF_RE = re.compile(
-    r"(?:https?://)?(?:github\.com|raw\.githubusercontent\.com|api\.github\.com/repos)"
-    r"[/:]0waf[/:]([A-Za-z0-9_.-]+)",
-    re.IGNORECASE,
+SAFELINE_REQUIRED_ROLES = frozenset(
+    {"mgt", "detector", "tengine", "luigi", "fvm", "chaos", "postgres"}
 )
-_PRIVATE_REPO_RE = re.compile(
-    r"(?:https?://)?(?:github\.com|raw\.githubusercontent\.com|api\.github\.com/repos)"
-    r"[/:]0waf[/:](libwaf|waf-rule-manager)(?![A-Za-z0-9_-])",
-    re.IGNORECASE,
+_GITHUB_HOST_RE = re.compile(
+    r"(?i)(?<![a-z0-9.-])"
+    r"(raw\.githubusercontent\.com|api\.github\.com|(?:[a-z0-9-]+\.)*github\.com)"
+    r"(?![a-z0-9-])"
 )
+_URL_PREFIX_RE = re.compile(r"(?i)(?:https?|git|ssh)://$")
+_URL_END_RE = re.compile(r"[\s<>\"'`(){}\[\]]")
 
 
 class ReportIncompleteError(ValueError):
@@ -140,21 +142,82 @@ def is_safe_report_path(value: Any) -> bool:
 def validate_report_url(value: Any) -> str | None:
     if not is_nonempty_str(value):
         return "must be a non-empty HTTPS URL"
+    raw = value.strip()
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in raw):
+        return "must not contain whitespace or control characters"
     try:
-        parsed = urllib.parse.urlsplit(value)
+        parsed = urllib.parse.urlsplit(raw)
     except ValueError:
         return "is not a valid URL"
-    if parsed.scheme != "https" or not parsed.hostname:
+    if parsed.scheme.lower() != "https":
         return "must use https://"
-    host = parsed.hostname.lower()
     if (
-        host in {"localhost", "0.0.0.0", "::1"}
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
+        return "must not contain userinfo"
+    try:
+        port = parsed.port
+    except ValueError:
+        return "has an invalid port"
+    if port is not None and not 1 <= port <= 65535:
+        return "has an invalid port"
+    hostname = parsed.hostname
+    if not hostname:
+        return "must include a hostname"
+    host = urllib.parse.unquote(hostname).lower().rstrip(".")
+    if not host or "%" in host:
+        return "has an invalid hostname"
+
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            packed = socket.inet_aton(host)
+        except OSError:
+            packed = None
+        if packed is not None:
+            address = ipaddress.IPv4Address(packed)
+    if address is not None:
+        if isinstance(address, ipaddress.IPv6Address):
+            if address.ipv4_mapped is not None:
+                return "must not use IPv4-mapped IPv6 addresses"
+            if address.sixtofour is not None and not address.sixtofour.is_global:
+                return "must point to a public host, not a local or internal address"
+        if (
+            not address.is_global
+            or address.is_loopback
+            or address.is_private
+            or address.is_link_local
+            or address.is_unspecified
+            or address.is_multicast
+            or address.is_reserved
+        ):
+            return "must point to a public host, not a local or internal address"
+        return None
+
+    if (
+        host in {"localhost", "localhost.localdomain"}
+        or host.endswith(".localhost")
         or host.endswith(".local")
         or host.endswith(".internal")
-        or host.startswith("127.")
+        or host.endswith(".home.arpa")
+        or host.endswith(".lan")
     ):
         return "must point to a public host, not a local or internal address"
     return None
+
+
+def _decode_url_text(text: str) -> str:
+    decoded = text
+    for _ in range(3):
+        unquoted = urllib.parse.unquote(decoded)
+        if unquoted == decoded:
+            break
+        decoded = unquoted
+    return decoded
 
 
 def find_forbidden_urls(text: str) -> list[str]:
@@ -162,15 +225,58 @@ def find_forbidden_urls(text: str) -> list[str]:
 
     findings: list[str] = []
     seen: set[str] = set()
-    for match in _FORBIDDEN_0WAF_RE.finditer(text):
-        repo = match.group(1).rstrip(".").removesuffix(".git")
-        if repo.lower() not in _PUBLIC_0WAF_REPOS:
-            key = match.group(0)
-            if key not in seen:
-                seen.add(key)
-                findings.append(key)
-    for match in _PRIVATE_REPO_RE.finditer(text):
-        key = match.group(0)
+    decoded = _decode_url_text(str(text))
+    for match in _GITHUB_HOST_RE.finditer(decoded):
+        host = match.group(1).lower()
+        start = match.start()
+        prefix_match = _URL_PREFIX_RE.search(decoded[:start])
+        if prefix_match is not None:
+            start = prefix_match.start()
+        elif decoded[max(0, start - 4) : start].lower() == "git@":
+            start -= 4
+
+        cursor = match.end()
+        while cursor < len(decoded) and decoded[cursor] == ".":
+            cursor += 1
+        if cursor < len(decoded) and decoded[cursor] == ":":
+            after_colon = decoded[cursor + 1 :]
+            port_match = re.match(r"\d{1,5}", after_colon)
+            if port_match is not None:
+                after_port = after_colon[port_match.end() :]
+                if not after_port or after_port[0] in "/?#":
+                    cursor += 1 + port_match.end()
+                else:
+                    cursor += 1
+            else:
+                cursor += 1
+        end_match = _URL_END_RE.search(decoded, cursor)
+        raw_end = end_match.start() if end_match is not None else len(decoded)
+        tail = decoded[cursor:raw_end].rstrip(".,;:")
+        token_end = cursor + len(tail)
+        path = tail.lstrip("/\\").split("?", 1)[0].split("#", 1)[0]
+        segments = [item for item in re.split(r"[/\\]+", path) if item]
+        if host == "api.github.com" and segments and segments[0].lower() == "repos":
+            segments = segments[1:]
+        normalized_segments: list[str] = []
+        for segment in segments:
+            if segment == ".":
+                continue
+            if segment == "..":
+                if normalized_segments:
+                    normalized_segments.pop()
+                continue
+            normalized_segments.append(segment)
+        segments = normalized_segments
+        if not segments or segments[0].lower() != "0waf":
+            continue
+        if len(segments) < 2:
+            continue
+        repo = segments[1]
+        if repo.lower().endswith(".git"):
+            repo = repo[:-4]
+        if not repo or repo.lower() in _PUBLIC_0WAF_REPOS:
+            continue
+        key = decoded[start:token_end]
         if key not in seen:
             seen.add(key)
             findings.append(key)
@@ -204,6 +310,87 @@ def _is_nonnegative_int(value: Any) -> bool:
 
 def _check_sha256(value: Any) -> bool:
     return is_sha256(value)
+
+
+def _normalized_digest(value: Any) -> str | None:
+    if not is_digest(value):
+        return None
+    text = str(value).strip().lower()
+    if text.startswith("sha256:"):
+        return text
+    return f"sha256:{text}"
+
+
+def _evidence_mentions_version(evidence: Any, version: Any) -> bool:
+    if not isinstance(evidence, list) or not is_exact_version(version):
+        return False
+    ver = str(version).strip()
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9._-])" + re.escape(ver) + r"(?![A-Za-z0-9._-])"
+    )
+    return any(
+        isinstance(item, str) and pattern.search(item) is not None
+        for item in evidence
+    )
+
+
+def _check_image_binding(
+    record: Any,
+    *,
+    label: str,
+    field: str,
+    target_version: Any,
+    target_digest: str | None,
+    errors: list[str],
+    check_version: bool = True,
+    check_digest: bool = True,
+) -> None:
+    if not isinstance(record, dict):
+        return
+    if check_digest:
+        record_digest = _normalized_digest(record.get("digest"))
+        if (
+            target_digest is not None
+            and record_digest is not None
+            and target_digest != record_digest
+        ):
+            errors.append(f"{label}.digest must match {field}.digest")
+    if check_version:
+        record_version = record.get("version")
+        if (
+            is_exact_version(target_version)
+            and is_exact_version(record_version)
+            and str(target_version).strip() != str(record_version).strip()
+        ):
+            errors.append(f"{label}.version must match {field}.version")
+
+
+def _check_record_matches(
+    left: Any,
+    right: Any,
+    *,
+    left_label: str,
+    right_label: str,
+    errors: list[str],
+) -> None:
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return
+    left_digest = _normalized_digest(left.get("digest"))
+    right_digest = _normalized_digest(right.get("digest"))
+    if (
+        left_digest is not None
+        and right_digest is not None
+        and left_digest != right_digest
+    ):
+        errors.append(f"{left_label}.digest must match {right_label}.digest")
+    left_version = left.get("version")
+    right_version = right.get("version")
+    if (
+        is_exact_version(left_version)
+        and is_exact_version(right_version)
+        and str(left_version).strip() != str(right_version).strip()
+    ):
+        errors.append(f"{left_label}.version must match {right_label}.version")
 
 
 def _requires_value(
@@ -317,6 +504,17 @@ def _validate_image_record(
         incomplete=incomplete,
         digest=True,
     )
+    record_digest = _normalized_digest(record.get("digest"))
+    if record.get("repo_digest") is not None:
+        repo_digest = _normalized_digest(record.get("repo_digest"))
+        if repo_digest is None:
+            errors.append(f"{label}.repo_digest must be a SHA-256 digest")
+        elif record_digest is not None and repo_digest != record_digest:
+            errors.append(f"{label}.digest must match repo_digest")
+    if record.get("digest_kind") == "image_id":
+        image_id = _normalized_digest(record.get("image_id"))
+        if record_digest is not None and image_id is not None and record_digest != image_id:
+            errors.append(f"{label}.digest must match image_id for digest_kind=image_id")
     if require_version:
         _requires_value(
             record.get("version"),
@@ -506,6 +704,8 @@ def _validate_target(
         incomplete,
         require_sha256=(name == "0waf"),
     )
+    rules = target.get("rules")
+    target_digest = _normalized_digest(target.get("digest"))
 
     if name in {"0waf", "nginx-modsecurity"}:
         image = target.get("image")
@@ -519,6 +719,36 @@ def _validate_target(
                 incomplete,
                 require_version=False,
             )
+            if isinstance(image, dict):
+                _check_image_binding(
+                    image,
+                    label=label,
+                    field=f"{label}.image",
+                    target_version=target.get("version"),
+                    target_digest=target_digest,
+                    errors=errors,
+                )
+            images = target.get("images")
+            if images is not None:
+                if not isinstance(images, list):
+                    errors.append(f"{label}.images must be an array")
+                else:
+                    for image_index, record in enumerate(images):
+                        _validate_image_record(
+                            record,
+                            f"{label}.images[{image_index}]",
+                            errors,
+                            incomplete,
+                            require_version=False,
+                        )
+                        if isinstance(image, dict):
+                            _check_record_matches(
+                                record,
+                                image,
+                                left_label=f"{label}.images[{image_index}]",
+                                right_label=f"{label}.image",
+                                errors=errors,
+                            )
     elif name == "safeline":
         images = target.get("images")
         if images is None:
@@ -545,6 +775,104 @@ def _validate_target(
                     incomplete,
                     require_version=True,
                     require_role=True,
+                )
+            roles_seen: dict[str, int] = {}
+            role_records: dict[str, dict[str, Any]] = {}
+            for record in images:
+                if not isinstance(record, dict):
+                    continue
+                role = record.get("role")
+                if not is_nonempty_str(role):
+                    continue
+                role_name = str(role).strip()
+                roles_seen[role_name] = roles_seen.get(role_name, 0) + 1
+                role_records.setdefault(role_name, record)
+            for role_name, count in sorted(roles_seen.items()):
+                if count > 1:
+                    errors.append(
+                        f"{label}.images has duplicate SafeLine role {role_name!r}"
+                    )
+            missing_roles = sorted(SAFELINE_REQUIRED_ROLES - set(roles_seen))
+            if missing_roles:
+                errors.append(
+                    f"{label}.images must include required SafeLine component "
+                    "roles: " + ", ".join(missing_roles)
+                )
+            mgt_record = role_records.get("mgt")
+            if mgt_record is None:
+                errors.append(
+                    f"{label}.images must include the primary 'mgt' role"
+                )
+            else:
+                _check_image_binding(
+                    mgt_record,
+                    label=label,
+                    field=f"{label}.images[role=mgt]",
+                    target_version=target.get("version"),
+                    target_digest=target_digest,
+                    errors=errors,
+                )
+            target_image = target.get("image")
+            if isinstance(target_image, dict):
+                image_role = target_image.get("role")
+                if (
+                    is_nonempty_str(image_role)
+                    and str(image_role).strip() != "mgt"
+                ):
+                    errors.append(
+                        f"{label}.image.role must be 'mgt' for SafeLine"
+                    )
+                _check_image_binding(
+                    target_image,
+                    label=label,
+                    field=f"{label}.image",
+                    target_version=target.get("version"),
+                    target_digest=target_digest,
+                    errors=errors,
+                )
+                _check_record_matches(
+                    target_image,
+                    mgt_record,
+                    left_label=f"{label}.image",
+                    right_label=f"{label}.images[role=mgt]",
+                    errors=errors,
+                )
+            detector_record = role_records.get("detector")
+            if isinstance(rules, dict) and detector_record is not None:
+                detector_version = detector_record.get("version")
+                if (
+                    is_exact_version(detector_version)
+                    and is_exact_version(rules.get("version"))
+                    and str(detector_version).strip()
+                    != str(rules.get("version")).strip()
+                ):
+                    errors.append(
+                        f"{label}.rules.version must match the detector image version"
+                    )
+                if rules.get("image_digest") is not None:
+                    detector_digest = _normalized_digest(
+                        detector_record.get("digest")
+                    )
+                    rule_digest = _normalized_digest(
+                        rules.get("image_digest")
+                    )
+                    if (
+                        detector_digest is not None
+                        and rule_digest is not None
+                        and detector_digest != rule_digest
+                    ):
+                        errors.append(
+                            f"{label}.rules.image_digest must match the detector image digest"
+                        )
+            if (
+                name == "safeline"
+                and is_exact_version(target.get("version"))
+                and is_exact_version(resident.get("version"))
+                and str(target["version"]).strip()
+                != str(resident["version"]).strip()
+            ):
+                errors.append(
+                    f"{label}.resident.version must match target.version for SafeLine"
                 )
     elif name == "baota-aawaf":
         packages = target.get("packages")
@@ -626,8 +954,57 @@ def _validate_target(
                     require_version=False,
                     require_repo_tags=True,
                 )
+                if isinstance(record, dict) and record.get("digest_kind") == "image_id":
+                    if (
+                        _normalized_digest(record.get("digest"))
+                        != _normalized_digest(record.get("image_id"))
+                    ):
+                        errors.append(
+                            f"{label}.images[{image_index}].digest must match image_id"
+                        )
+        if is_exact_version(target.get("version")) and is_exact_version(
+            resident.get("version")
+        ):
+            if str(target["version"]).strip() != str(resident["version"]).strip():
+                errors.append(
+                    f"{label}.resident.version must match target.version for aaWAF"
+                )
+        source = target.get("source")
+        if isinstance(source, dict) and isinstance(cloudwaf_pkg, dict):
+            source_sha = source.get("sha256")
+            package_sha = cloudwaf_pkg.get("sha256")
+            if (
+                is_sha256(source_sha)
+                and is_sha256(package_sha)
+                and str(source_sha).lower() != str(package_sha).lower()
+            ):
+                errors.append(
+                    f"{label}.source.sha256 must match packages.cloudwaf.sha256"
+                )
+        if isinstance(rules, dict):
+            engine_version = resident.get("engine_version")
+            if (
+                is_exact_version(engine_version)
+                and is_exact_version(rules.get("version"))
+                and str(engine_version).strip()
+                != str(rules.get("version")).strip()
+            ):
+                errors.append(
+                    f"{label}.rules.version must match resident.engine_version for aaWAF"
+                )
+            rules_version_file = rules.get("version_file")
+            if isinstance(rules_version_file, dict):
+                file_value = rules_version_file.get("value")
+                if (
+                    is_exact_version(file_value)
+                    and is_exact_version(rules.get("version"))
+                    and str(file_value).strip()
+                    != str(rules.get("version")).strip()
+                ):
+                    errors.append(
+                        f"{label}.rules.version must match rules.version_file.value"
+                    )
 
-    rules = target.get("rules")
     if (
         name == "0waf"
         and isinstance(rules, dict)
@@ -646,6 +1023,16 @@ def _validate_target(
             errors.append(f"{label}.rules.count must be a positive integer")
         if not is_nonempty_str(resident.get("version")):
             incomplete.append(f"{label}.resident.version is missing")
+    if (
+        is_exact_version(target.get("version"))
+        and isinstance(evidence, list)
+        and evidence
+        and all(isinstance(item, str) for item in evidence)
+        and not _evidence_mentions_version(evidence, target.get("version"))
+    ):
+        errors.append(
+            f"{label}.version_evidence must mention target version {target.get('version')!r}"
+        )
     return name
 
 
@@ -976,6 +1363,8 @@ def _validate_synthetic_result(
     if not isinstance(status_counts, dict):
         errors.append(f"{label}.status_counts must be an object")
     else:
+        valid_counts = True
+        status_total = 0
         for code, count in status_counts.items():
             if not re.fullmatch(r"[1-5][0-9]{2}", str(code)):
                 errors.append(
@@ -985,6 +1374,18 @@ def _validate_synthetic_result(
                 errors.append(
                     f"{label}.status_counts.{code} must be a non-negative integer"
                 )
+                valid_counts = False
+            else:
+                status_total += count
+        if (
+            valid_counts
+            and "completed_requests" in counts
+            and status_total != counts["completed_requests"]
+        ):
+            errors.append(
+                f"{label}.status_counts must sum to completed_requests "
+                f"({status_total} != {counts['completed_requests']})"
+            )
 
 
 def _validate_native_synthetic(
@@ -1102,6 +1503,20 @@ def _validate_native_nginx(baseline: Any, errors: list[str]) -> None:
             f"{label}.synthetic",
             errors,
         )
+        synthetic_record = baseline.get("synthetic")
+        if isinstance(synthetic_record, dict):
+            synthetic_workers = synthetic_record.get("worker_processes")
+            if (
+                isinstance(synthetic_workers, int)
+                and not isinstance(synthetic_workers, bool)
+                and isinstance(observed, int)
+                and not isinstance(observed, bool)
+                and synthetic_workers != observed
+            ):
+                errors.append(
+                    f"{label}.synthetic.worker_processes must match "
+                    "observed_worker_processes"
+                )
     raw_results = baseline.get("raw_results")
     if not isinstance(raw_results, dict):
         errors.append(f"{label}.raw_results must be an object")
@@ -1496,6 +1911,37 @@ def _analyze_summary(summary: Any) -> tuple[list[str], list[str], list[str], dic
         errors,
         incomplete,
     )
+    synthetic_summary = summary.get("synthetic")
+    provenance_summary = summary.get("provenance")
+    if isinstance(synthetic_summary, dict) and isinstance(
+        provenance_summary, dict
+    ):
+        synthetic_workers = synthetic_summary.get("worker_processes")
+        provenance_scenario = provenance_summary.get("scenario")
+        observed_workers = (
+            provenance_scenario.get("observed_worker_processes")
+            if isinstance(provenance_scenario, dict)
+            else None
+        )
+        if isinstance(synthetic_workers, dict) and isinstance(
+            observed_workers, dict
+        ):
+            for target_name in TARGET_ORDER:
+                site_target = TARGET_TO_SITE[target_name]
+                synthetic_worker = synthetic_workers.get(site_target)
+                observed_worker = observed_workers.get(target_name)
+                if (
+                    isinstance(synthetic_worker, int)
+                    and not isinstance(synthetic_worker, bool)
+                    and isinstance(observed_worker, int)
+                    and not isinstance(observed_worker, bool)
+                    and synthetic_worker != observed_worker
+                ):
+                    errors.append(
+                        f"synthetic.worker_processes.{site_target} must match "
+                        "provenance.scenario.observed_worker_processes."
+                        f"{target_name}"
+                    )
 
     for path, text in walk_strings(summary):
         for finding in find_forbidden_urls(text):

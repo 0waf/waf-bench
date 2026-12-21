@@ -192,15 +192,17 @@ For each target (sequentially, with the single-target lease) the suite:
 - pins the same worker count for all targets, verifies the observed worker
   process count after start, and records it with normalized body/header
   buffers in report provenance;
-- starts a disposable loopback/LAN-IP HTTP upstream, starts the target, checks
-  benign forwarding (HTTP 200) and a SQLi block probe (HTTP 403), then runs the
-  full BlazeHTTP corpus through the target with `replay`;
+- starts a resource-limited disposable loopback HTTP upstream (SafeLine only
+  uses a non-loopback host IPv4 because its console rejects loopback upstream
+  URLs), starts the target, checks benign forwarding (HTTP 200) and a SQLi
+  block probe (HTTP 403), then runs the full BlazeHTTP corpus through the
+  target with `replay`;
 - runs the synthetic GET and 4 KiB / 64 KiB / 1 MiB POST scenarios with
   `loadgen` unless `--no-synthetic` is passed, recording RPS, latency, status
   counts, peak memory, and raw-result hashes;
-- automates SafeLine CE site creation through its local console API and writes
-  an aaWAF benchmark vhost on an allocated port so default port 80/443 sites
-  are not bound;
+- automates SafeLine CE site creation through its TLS-verified local console
+  API and writes a loopback-only aaWAF benchmark vhost on an allocated port so
+  default port 80/443 sites are not bound;
 - samples Docker `MemUsage` for the target WAF container(s) during the replay
   and records peak RSS in KiB;
 - cleans every target up, then assembles `summary.json`, `report.md`,

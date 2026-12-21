@@ -87,6 +87,13 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
   `unconfined`, and equivalent escape configurations. `/etc/localtime` and
   `/etc/timezone` are allowed only as read-only mounts. The prepared compose
   hash is re-verified before `docker compose up`.
+- Env/runtime file safety: every generated `.env` value rejects CR/LF and
+  control characters and is encoded using Compose env-file quoting rules
+  (single-quoted literals or escaped double quotes). `.env`, compose,
+  compose-cache, and launch files are created atomically with `0600`
+  permissions through unpredictable exclusive temporary files; cache reads
+  reject symlinks or non-regular files. `SAFELINE_DIR` must remain a real
+  directory inside the SafeLine runtime directory.
 - Overrides: `WAF_BENCH_SAFELINE_COMPOSE_URL`,
   `WAF_BENCH_SAFELINE_COMPOSE` (local file),
   `WAF_BENCH_SAFELINE_IMAGE_PREFIX`, `WAF_BENCH_SAFELINE_IMAGE_TAG`,
@@ -105,11 +112,21 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
   `docker compose -f ... --env-file ... up -d` with a minimal environment that
   excludes host secrets after re-validating the prepared compose hash and
   security policy.
+- Console TLS: the local console client connects only to a loopback IP,
+  disables environment proxies and redirects, and verifies certificates with
+  `ssl.create_default_context()` by default. For the local self-signed
+  console, configure an explicit CA (`WAF_BENCH_SAFELINE_TLS_CA`), leaf
+  certificate SHA-256 pin (`WAF_BENCH_SAFELINE_TLS_CERT_SHA256`), or an
+  explicit controlled opt-in (`WAF_BENCH_SAFELINE_TLS_INSECURE=1`); TLS
+  verification is never disabled silently.
 - Stop/cleanup: `docker compose down --remove-orphans`; cleanup also removes
   the adapter-owned runtime directory. Shared images/cache remain.
 - Host requirements: Linux amd64, Docker Engine + Compose v2, host network for
   Tengine (default 80/443), management console port 9443 (`MGT_PORT`),
   bridge subnet `172.22.222.0/24`, disk for seven component images.
+- Exposure: the official Tengine/console layout can listen on host-network
+  interfaces; run on an isolated workstation or restrict non-loopback access
+  to 80/443/9443 (see `docs/limitations.md`).
 - Live site bootstrap: when the four-target suite passes `site_port` and
   `upstream_url`, the adapter runs compose, waits for the local management
   console, resets the disposable admin password via `safeline-mgt resetadmin`,
@@ -140,8 +157,11 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
 - Canonical target digest: program package SHA-256 (`sha256:...`). All image
   IDs and both package hashes are recorded separately.
 - Prepare: safely extracts the program tree and nested image tars into an
-  external runtime directory; rejects absolute paths, `..`, and escaping
-  symlinks.
+  external runtime directory; rejects absolute paths, `..`, escaping paths,
+  and any archive member that is not a regular file or directory. Archive
+  handling enforces hard limits on total and per-member bytes, member count,
+  path depth, nested archive count, temporary-directory bytes, and total
+  processing time.
 - Start: `docker load` on nested image tars, then starts MySQL (loopback
   published port) and OpenResty (host network) using dynamically discovered
   repo tags and external runtime mounts.
@@ -149,11 +169,13 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
   cache is preserved and can be removed manually.
 - Host requirements: Linux amd64, Docker, host-network ports 80/443, management
   console 8379, roughly 1.5 GiB cache/extracted space plus loaded images,
-  at least 2 GiB RAM.
+  at least 2 GiB RAM. Run on an isolated workstation or restrict non-loopback
+  access to host-network ports; MySQL is published only on loopback.
 - Live site bootstrap: when the four-target suite passes `site_port` and
   `upstream_url`, the adapter moves the package's default 80/443 vhost
-  templates aside and writes a benchmark vhost on the allocated port
-  forwarding to the disposable upstream before starting OpenResty.
+  templates aside and writes a benchmark vhost that listens on
+  `127.0.0.1:<site_port>` forwarding to the loopback disposable upstream
+  before starting OpenResty.
 - Benchmark runtime profile: the suite replays the corpus from one loopback
   client, so `prepare` patches the extracted runtime copy to disable basic CC
   and repeated-attack IP bans (`cc.open=false`, high
@@ -184,7 +206,9 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
   thresholds. Stop removes the container; cleanup also removes runtime files.
 - Host requirements: Linux amd64, Docker, host-network ports (allocated free
   loopback ports by default or explicit flags), disposable upstream listener on
-  the configured `BACKEND`.
+  the configured `BACKEND`. The official nginx image may listen on all host
+  interfaces; run on an isolated workstation or restrict non-loopback access
+  to the allocated ports.
 - Live container startup and benchmark measurement are exercised by
   `scripts/bench-four-targets.py`.
 
