@@ -67,12 +67,21 @@ SAFELINE_COMPOSE_VARIABLES = SAFELINE_IMAGE_VARIABLES | frozenset(
     {
         "SAFELINE_DIR",
         "MGT_PORT",
+        "MGT_PROXY",
         "POSTGRES_PASSWORD",
         "SUBNET_PREFIX",
         "DETECTOR_MGMT_TOKEN",
         "MGT_INTERNAL_TOKEN",
         "MGT_LICENSE_INTEGRITY_KEY",
         "DETECTOR_AES_KEY",
+        "RIVER_WIRE_V2",
+        "RIVER_SELFCHECK",
+        "RIVER_CN_CAPABILITY_GATE",
+        "RIVER_HEARTBEAT_EVIDENCE",
+        "DETECTOR_MGMT_AUTH",
+        "DETECTOR_UPDATE_VERIFY",
+        "DETECTOR_UPDATE_PUBLIC_KEY",
+        "ENTITLEMENT_CONSUMER_VERIFY",
     }
 )
 _SAFELINE_SECRET_VARIABLES = frozenset(
@@ -87,7 +96,9 @@ _SAFELINE_SECRET_VARIABLES = frozenset(
 _OFFICIAL_COMPOSE_HOST = "waf-ce.chaitin.cn"
 _OFFICIAL_COMPOSE_SUFFIXES = ("chaitin.cn",)
 _ALLOWED_CAP_ADD = frozenset({"NET_BIND_SERVICE"})
-_ALLOWED_READONLY_HOST_MOUNTS = frozenset({"/etc/localtime", "/etc/timezone"})
+_ALLOWED_READONLY_HOST_MOUNTS = frozenset(
+    {"/etc/localtime", "/etc/timezone", "/etc/resolv.conf", "/dev/null"}
+)
 _POLICY_REDACTED = "<redacted>"
 _SECRET_SCRUB = "***"
 _PROBE_SCRIPT = r"""
@@ -2594,6 +2605,7 @@ class SafeLineAdapter(BaseAdapter):
             "SAFELINE_DIR": str(safeline_dir),
             "IMAGE_TAG": tag_value,
             "MGT_PORT": "",
+            "MGT_PROXY": "",
             "POSTGRES_PASSWORD": _random_secret(32),
             "SUBNET_PREFIX": env_value(options, "WAF_BENCH_SAFELINE_SUBNET_PREFIX")
             or "172.22.222",
@@ -2607,6 +2619,14 @@ class SafeLineAdapter(BaseAdapter):
             "MGT_INTERNAL_TOKEN": _random_secret(32, string.ascii_letters + string.digits),
             "MGT_LICENSE_INTEGRITY_KEY": secrets.token_hex(16),
             "DETECTOR_AES_KEY": _random_secret(16),
+            "RIVER_WIRE_V2": "off",
+            "RIVER_SELFCHECK": "audit",
+            "RIVER_CN_CAPABILITY_GATE": "off",
+            "RIVER_HEARTBEAT_EVIDENCE": "off",
+            "DETECTOR_MGMT_AUTH": "on",
+            "DETECTOR_UPDATE_VERIFY": "on",
+            "DETECTOR_UPDATE_PUBLIC_KEY": "",
+            "ENTITLEMENT_CONSUMER_VERIFY": "off",
         }
         mgt_port_raw = (
             options.extra.get("mgt_port")

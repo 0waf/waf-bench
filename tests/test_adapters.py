@@ -879,6 +879,30 @@ services:
                 any("host-env" in ref for ref in refs), refs
             )
 
+    def test_official_optional_compose_variables_are_allowed(self) -> None:
+        variables = {
+            "MGT_PROXY": "",
+            "RIVER_WIRE_V2": "off",
+            "RIVER_SELFCHECK": "audit",
+            "RIVER_CN_CAPABILITY_GATE": "off",
+            "RIVER_HEARTBEAT_EVIDENCE": "off",
+            "DETECTOR_MGMT_AUTH": "on",
+            "DETECTOR_UPDATE_VERIFY": "on",
+            "DETECTOR_UPDATE_PUBLIC_KEY": "",
+            "ENTITLEMENT_CONSUMER_VERIFY": "off",
+        }
+        expression = (
+            "${MGT_PROXY}|${RIVER_WIRE_V2:-off}|${RIVER_SELFCHECK:-audit}|"
+            "${RIVER_CN_CAPABILITY_GATE:-off}|"
+            "${RIVER_HEARTBEAT_EVIDENCE:-off}|${DETECTOR_MGMT_AUTH:-on}|"
+            "${DETECTOR_UPDATE_VERIFY:-on}|${DETECTOR_UPDATE_PUBLIC_KEY:-}|"
+            "${ENTITLEMENT_CONSUMER_VERIFY:-off}"
+        )
+        self.assertEqual(
+            expand_compose_variables(expression, variables),
+            "|off|audit|off|off|on|on||off",
+        )
+
     def test_compose_url_and_image_references_are_redacted(self) -> None:
         secret = "URLSECRET1234567890"
         with tempfile.TemporaryDirectory() as tmp:
@@ -1197,6 +1221,10 @@ networks:
             (
                 "rw-localtime",
                 "    volumes: [\"/etc/localtime:/etc/localtime:rw\"]\n",
+            ),
+            (
+                "rw-resolv",
+                "    volumes: [\"/etc/resolv.conf:/etc/resolv.conf:rw\"]\n",
             ),
             ("seccomp", "    security_opt: [seccomp:unconfined]\n"),
             ("apparmor", "    security_opt: [apparmor:unconfined]\n"),

@@ -1,0 +1,784 @@
+[
+  {
+    "id": "2026-12-21-four-target",
+    "date": "2026-12-21",
+    "reportPath": "reports/2026-12-21-four-target/summary.json",
+    "versions": [
+      {
+        "target": "0waf",
+        "name": "0waf",
+        "version": "v0.1.2",
+        "digest": "sha256:c6c63f07218854a172fe67bb3e93e40655e3a081d497203247df6bcc707666d7"
+      },
+      {
+        "target": "safeline",
+        "name": "SafeLine CE",
+        "version": "v9.4.7",
+        "digest": "sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0"
+      },
+      {
+        "target": "aawaf",
+        "name": "宝塔 aaWAF",
+        "version": "7.8",
+        "digest": "sha256:1566df1585b375281129689177e0c54d6dea004c0cd34c90a2b487a6f976767c"
+      },
+      {
+        "target": "modsecurity",
+        "name": "ModSecurity + OWASP CRS",
+        "version": "4.31.0",
+        "digest": "sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd"
+      }
+    ],
+    "ruleset": {
+      "source": "0waf official clean-room baseline catalog (101 rules, Apache-2.0)",
+      "version": "sha256:d1a64ceb7c4b8f306d72d5770aa7e5a167d4403f542fd1dd9048f62e6040e85b",
+      "sha256": "2a5eebbb24f92585e36b5fa4159df2a15e270719e66151284f7636266e62df7e"
+    },
+    "environment": {
+      "host": "debian",
+      "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+      "memory": "21.5 GiB",
+      "kernel": "6.18.33.1-microsoft-standard-WSL2",
+      "docker": "29.5.3",
+      "cpuset": "0-23"
+    },
+    "sha256": "63e6504b67cdee183331f27ca839f232de3545d0eee0335a048fffa55c341401",
+    "nativeNginx": {
+      "product": "Nginx",
+      "version": "1.30.6",
+      "digest": "sha256:42c68eab6f7e22611786a9fe1d1c019e275c50185bd54b8f75dc2b9184322703",
+      "workerProcesses": 8,
+      "metrics": {
+        "detection": {
+          "status": "measured",
+          "value": 0.0,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "false_positive_rate": {
+          "status": "measured",
+          "value": 0.0,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "accuracy": {
+          "status": "measured",
+          "value": 0.9805767925140951,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "rps": {
+          "status": "measured",
+          "value": 51110.39954384448,
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "latency_ms": {
+          "status": "measured",
+          "value": {
+            "mean": 1.1283574572180652,
+            "p50": 0.762092,
+            "p95": 3.253697,
+            "p99": 4.737115
+          },
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "rss_kib": {
+          "status": "measured",
+          "value": 14704.64,
+          "containers": [
+            "waf-bench-native-nginx-0c7512178a"
+          ],
+          "method": "peak sum of docker stats MemUsage sampled during the replay"
+        }
+      },
+      "synthetic": {
+        "runId": "2026-12-21-native-nginx-synthetic",
+        "date": "2026-12-21",
+        "command": "waf-bench Native Nginx baseline via loadgen (GET + POST bodies, client_body_buffer_size=20m, client_header_buffer_size=8k, concurrency 64, 8 workers, 2s warmup, 10s per scenario)",
+        "concurrency": 64,
+        "warmup": "2s",
+        "duration": "10s",
+        "environment": {
+          "host": "debian",
+          "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+          "cpu_count": 24,
+          "memory": "21.5 GiB",
+          "memory_total_kib": 22542000,
+          "kernel": "6.18.33.1-microsoft-standard-WSL2",
+          "docker": "29.5.3",
+          "cpuset": "0-23",
+          "origin": "self-hosted-workstation",
+          "upstream": "disposable Go HTTP upstream on loopback (upstream/)",
+          "os": "Linux 6.18.33.1-microsoft-standard-WSL2 x86_64",
+          "architecture": "x86_64",
+          "python_version": "3.13.5"
+        },
+        "scenarios": {
+          "benign_get": {
+            "requests_per_sec": 79218.070119934,
+            "elapsed_seconds": 10.000634941,
+            "total_requests": 792231,
+            "completed_requests": 792231,
+            "error_count": 0,
+            "status_counts": {
+              "200": 792231
+            },
+            "latency_ms": {
+              "mean": 0.7976170103820729,
+              "p50": 0.657095,
+              "p95": 1.882281,
+              "p99": 2.917272
+            },
+            "attempts_per_sec": 79218.070119934
+          },
+          "attack_get": {
+            "requests_per_sec": 75174.52430473626,
+            "elapsed_seconds": 10.000808212,
+            "total_requests": 751806,
+            "completed_requests": 751806,
+            "error_count": 0,
+            "status_counts": {
+              "200": 751806
+            },
+            "latency_ms": {
+              "mean": 0.8405028339052895,
+              "p50": 0.683135,
+              "p95": 2.00327,
+              "p99": 3.143578
+            },
+            "attempts_per_sec": 75174.52430473626
+          },
+          "body_4k_allow": {
+            "requests_per_sec": 55388.956141535375,
+            "elapsed_seconds": 10.001000896,
+            "total_requests": 553945,
+            "completed_requests": 553945,
+            "error_count": 0,
+            "status_counts": {
+              "200": 553945
+            },
+            "latency_ms": {
+              "mean": 1.1387081219651771,
+              "p50": 0.816671,
+              "p95": 2.913379,
+              "p99": 6.291642
+            },
+            "attempts_per_sec": 55388.956141535375
+          },
+          "body_64k_allow": {
+            "requests_per_sec": 29213.71760081592,
+            "elapsed_seconds": 10.000952429,
+            "total_requests": 292165,
+            "completed_requests": 292165,
+            "error_count": 0,
+            "status_counts": {
+              "200": 292165
+            },
+            "latency_ms": {
+              "mean": 2.109563934704705,
+              "p50": 1.804622,
+              "p95": 4.77558,
+              "p99": 6.512695
+            },
+            "attempts_per_sec": 29213.71760081592
+          },
+          "body_1m_allow": {
+            "requests_per_sec": 3202.45296170221,
+            "elapsed_seconds": 10.011388265,
+            "total_requests": 32061,
+            "completed_requests": 32061,
+            "error_count": 0,
+            "status_counts": {
+              "200": 32061
+            },
+            "latency_ms": {
+              "mean": 19.94431467440192,
+              "p50": 19.506711,
+              "p95": 32.992748,
+              "p99": 38.109343
+            },
+            "attempts_per_sec": 3202.45296170221
+          }
+        },
+        "peak_rss_kib": 87347.2,
+        "worker_processes": 8,
+        "notes": [
+          "Native Nginx has no WAF; every request is proxied to the disposable upstream.",
+          "Benign GET and all POST body scenarios expect HTTP 200; the SQLi GET also expects HTTP 200 because no WAF blocks it.",
+          "Nginx worker_processes, client_body_buffer_size=20m, client_header_buffer_size=8k, and large_client_header_buffers 4 64k are pinned explicitly; the observed worker count is recorded in the report summary."
+        ]
+      },
+      "rawResults": {
+        "blazehttp": "e7e5ecf0c2803960404faa9b71d7991da5d2a6c9de86a0b02870bc3413dbcd68",
+        "synthetic": "c067e34ebe43be07e5a7fcd4a5578f082c56861362480b990de22ec60d391584"
+      }
+    },
+    "metrics": {
+      "0waf": {
+        "detection": {
+          "status": "measured",
+          "value": 0.9680851063829787,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "false_positive_rate": {
+          "status": "measured",
+          "value": 0.0,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "accuracy": {
+          "status": "measured",
+          "value": 0.999380110399386,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "rps": {
+          "status": "measured",
+          "value": 15208.035232592096,
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "latency_ms": {
+          "status": "measured",
+          "value": {
+            "mean": 4.091753713820946,
+            "p50": 3.059459,
+            "p95": 8.545414,
+            "p99": 19.709838
+          },
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "rss_kib": {
+          "status": "measured",
+          "value": 225587.2
+        }
+      },
+      "safeline": {
+        "detection": {
+          "status": "measured",
+          "value": 0.7735562310030395,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "false_positive_rate": {
+          "status": "measured",
+          "value": 0.0002107227791324242,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "accuracy": {
+          "status": "measured",
+          "value": 0.9953951058240104,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "rps": {
+          "status": "measured",
+          "value": 2692.124712239657,
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "latency_ms": {
+          "status": "measured",
+          "value": {
+            "mean": 23.70843697492896,
+            "p50": 21.571147,
+            "p95": 37.06972,
+            "p99": 54.318431
+          },
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "rss_kib": {
+          "status": "measured",
+          "value": 888524.8
+        }
+      },
+      "aawaf": {
+        "detection": {
+          "status": "measured",
+          "value": 0.790273556231003,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "false_positive_rate": {
+          "status": "measured",
+          "value": 0.0007525813540443722,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "accuracy": {
+          "status": "measured",
+          "value": 0.9951884759571391,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "rps": {
+          "status": "measured",
+          "value": 5541.737052219359,
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "latency_ms": {
+          "status": "measured",
+          "value": {
+            "mean": 11.367723634468073,
+            "p50": 5.269537,
+            "p95": 34.584682,
+            "p99": 129.335279
+          },
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "rss_kib": {
+          "status": "measured",
+          "value": 504729.6
+        }
+      },
+      "modsecurity": {
+        "detection": {
+          "status": "measured",
+          "value": 0.7826747720364742,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "false_positive_rate": {
+          "status": "measured",
+          "value": 0.14831873325506487,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "accuracy": {
+          "status": "measured",
+          "value": 0.8503409392803377,
+          "scope": "full",
+          "basis": "conservative"
+        },
+        "rps": {
+          "status": "measured",
+          "value": 3273.6236295544977,
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "latency_ms": {
+          "status": "measured",
+          "value": {
+            "mean": 19.435699146254176,
+            "p50": 15.888978,
+            "p95": 40.841018,
+            "p99": 84.355718
+          },
+          "scenario": "BlazeHTTP full-corpus keep-alive replay"
+        },
+        "rss_kib": {
+          "status": "measured",
+          "value": 119808.0
+        }
+      }
+    },
+    "workerProcesses": {
+      "0waf": 8,
+      "safeline": 8,
+      "aawaf": 8,
+      "modsecurity": 8
+    },
+    "synthetic": {
+      "runId": "2026-12-21-four-target-synthetic",
+      "date": "2026-12-21",
+      "command": "waf-bench four-target live runner (synthetic GET + POST bodies, client_body_buffer_size=20m, client_header_buffer_size=8k, large_client_header_buffers=4 64k, concurrency 64, 8 workers, 2s warmup, 10s per scenario)",
+      "concurrency": 64,
+      "warmup": "2s",
+      "duration": "10s",
+      "environment": {
+        "host": "debian",
+        "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+        "cpu_count": 24,
+        "memory": "21.5 GiB",
+        "memory_total_kib": 22542000,
+        "kernel": "6.18.33.1-microsoft-standard-WSL2",
+        "docker": "29.5.3",
+        "cpuset": "0-23",
+        "origin": "self-hosted-workstation",
+        "upstream": "disposable Go HTTP upstream on loopback/host address (upstream/)",
+        "os": "Linux 6.18.33.1-microsoft-standard-WSL2 x86_64",
+        "architecture": "x86_64",
+        "python_version": "3.13.5"
+      },
+      "scenarios": {
+        "benign_get": {
+          "0waf": {
+            "requests_per_sec": 60717.48301943522,
+            "elapsed_seconds": 10.000513358,
+            "total_requests": 607206,
+            "completed_requests": 607206,
+            "error_count": 0,
+            "status_counts": {
+              "200": 607206
+            },
+            "latency_ms": {
+              "mean": 1.042192589541276,
+              "p50": 0.907549,
+              "p95": 2.181897,
+              "p99": 3.257996
+            },
+            "attempts_per_sec": 60717.48301943522
+          },
+          "safeline": {
+            "requests_per_sec": 5320.260178505889,
+            "elapsed_seconds": 10.008345121,
+            "total_requests": 53247,
+            "completed_requests": 53247,
+            "error_count": 0,
+            "status_counts": {
+              "200": 53247
+            },
+            "latency_ms": {
+              "mean": 12.013761506357165,
+              "p50": 11.802631,
+              "p95": 14.72564,
+              "p99": 16.500812
+            },
+            "attempts_per_sec": 5320.260178505889
+          },
+          "aawaf": {
+            "requests_per_sec": 39856.600066300954,
+            "elapsed_seconds": 10.00160574,
+            "total_requests": 398630,
+            "completed_requests": 398630,
+            "error_count": 0,
+            "status_counts": {
+              "200": 398630
+            },
+            "latency_ms": {
+              "mean": 1.5926748027218223,
+              "p50": 1.403116,
+              "p95": 3.207857,
+              "p99": 4.291077
+            },
+            "attempts_per_sec": 39856.600066300954
+          },
+          "modsecurity": {
+            "requests_per_sec": 6668.896302828765,
+            "elapsed_seconds": 10.009902234,
+            "total_requests": 66755,
+            "completed_requests": 66755,
+            "error_count": 0,
+            "status_counts": {
+              "200": 66755
+            },
+            "latency_ms": {
+              "mean": 9.584847970608944,
+              "p50": 8.394695,
+              "p95": 17.629711,
+              "p99": 21.139841
+            },
+            "attempts_per_sec": 6668.896302828765
+          }
+        },
+        "attack_get": {
+          "0waf": {
+            "requests_per_sec": 63060.973725386175,
+            "elapsed_seconds": 10.00127278,
+            "total_requests": 630690,
+            "completed_requests": 630690,
+            "error_count": 0,
+            "status_counts": {
+              "403": 630690
+            },
+            "latency_ms": {
+              "mean": 1.0035800174364584,
+              "p50": 0.9156,
+              "p95": 2.087057,
+              "p99": 3.012929
+            },
+            "attempts_per_sec": 63060.973725386175
+          },
+          "safeline": {
+            "requests_per_sec": 7274.478251996787,
+            "elapsed_seconds": 10.007590576,
+            "total_requests": 72800,
+            "completed_requests": 72800,
+            "error_count": 0,
+            "status_counts": {
+              "403": 72800
+            },
+            "latency_ms": {
+              "mean": 8.786439030673078,
+              "p50": 8.596653,
+              "p95": 11.504,
+              "p99": 13.901277
+            },
+            "attempts_per_sec": 7274.478251996787
+          },
+          "aawaf": {
+            "requests_per_sec": 16468.934047811927,
+            "elapsed_seconds": 10.003926151,
+            "total_requests": 164754,
+            "completed_requests": 164754,
+            "error_count": 0,
+            "status_counts": {
+              "403": 164754
+            },
+            "latency_ms": {
+              "mean": 3.8781082166684877,
+              "p50": 3.561048,
+              "p95": 6.780887,
+              "p99": 9.441101
+            },
+            "attempts_per_sec": 16468.934047811927
+          },
+          "modsecurity": {
+            "requests_per_sec": 6694.729078128934,
+            "elapsed_seconds": 10.01250375,
+            "total_requests": 67031,
+            "completed_requests": 67031,
+            "error_count": 0,
+            "status_counts": {
+              "403": 67031
+            },
+            "latency_ms": {
+              "mean": 9.544542598111322,
+              "p50": 9.217697,
+              "p95": 12.727372,
+              "p99": 14.417075
+            },
+            "attempts_per_sec": 6694.729078128934
+          }
+        },
+        "body_4k_allow": {
+          "0waf": {
+            "requests_per_sec": 24333.7796732494,
+            "elapsed_seconds": 10.002022015,
+            "total_requests": 243387,
+            "completed_requests": 243387,
+            "error_count": 0,
+            "status_counts": {
+              "200": 243387
+            },
+            "latency_ms": {
+              "mean": 2.6194804285849287,
+              "p50": 2.546773,
+              "p95": 4.258297,
+              "p99": 5.167217
+            },
+            "attempts_per_sec": 24333.7796732494
+          },
+          "safeline": {
+            "requests_per_sec": 3128.7660906714077,
+            "elapsed_seconds": 10.010975283,
+            "total_requests": 31322,
+            "completed_requests": 31322,
+            "error_count": 0,
+            "status_counts": {
+              "200": 31322
+            },
+            "latency_ms": {
+              "mean": 20.43490288407509,
+              "p50": 20.090654,
+              "p95": 24.726163,
+              "p99": 27.325823
+            },
+            "attempts_per_sec": 3128.7660906714077
+          },
+          "aawaf": {
+            "requests_per_sec": 16782.697096275057,
+            "elapsed_seconds": 10.003278915,
+            "total_requests": 167882,
+            "completed_requests": 167882,
+            "error_count": 0,
+            "status_counts": {
+              "200": 167882
+            },
+            "latency_ms": {
+              "mean": 3.805494358412456,
+              "p50": 3.01306,
+              "p95": 9.413643,
+              "p99": 10.77866
+            },
+            "attempts_per_sec": 16782.697096275057
+          },
+          "modsecurity": {
+            "requests_per_sec": 2794.2318049055275,
+            "elapsed_seconds": 10.038537229,
+            "total_requests": 28050,
+            "completed_requests": 28050,
+            "error_count": 0,
+            "status_counts": {
+              "200": 28050
+            },
+            "latency_ms": {
+              "mean": 22.849621604278077,
+              "p50": 18.219596,
+              "p95": 44.028682,
+              "p99": 55.995931
+            },
+            "attempts_per_sec": 2794.2318049055275
+          }
+        },
+        "body_64k_allow": {
+          "0waf": {
+            "requests_per_sec": 3436.7760550405546,
+            "elapsed_seconds": 10.020728569,
+            "total_requests": 34439,
+            "completed_requests": 34439,
+            "error_count": 0,
+            "status_counts": {
+              "200": 34439
+            },
+            "latency_ms": {
+              "mean": 18.594300965968813,
+              "p50": 17.08863,
+              "p95": 34.514529,
+              "p99": 42.139298
+            },
+            "attempts_per_sec": 3436.7760550405546
+          },
+          "safeline": {
+            "requests_per_sec": 611.2838588344838,
+            "elapsed_seconds": 10.044433386,
+            "total_requests": 6140,
+            "completed_requests": 6140,
+            "error_count": 0,
+            "status_counts": {
+              "200": 6140
+            },
+            "latency_ms": {
+              "mean": 104.48405565407165,
+              "p50": 104.377968,
+              "p95": 120.833926,
+              "p99": 142.785457
+            },
+            "attempts_per_sec": 611.2838588344838
+          },
+          "aawaf": {
+            "requests_per_sec": 1973.7748242177365,
+            "elapsed_seconds": 10.029512869,
+            "total_requests": 19796,
+            "completed_requests": 19796,
+            "error_count": 0,
+            "status_counts": {
+              "200": 19796
+            },
+            "latency_ms": {
+              "mean": 32.36952642397454,
+              "p50": 25.134232,
+              "p95": 92.436651,
+              "p99": 105.131456
+            },
+            "attempts_per_sec": 1973.7748242177365
+          },
+          "modsecurity": {
+            "requests_per_sec": 317.05229018259433,
+            "elapsed_seconds": 10.190748025,
+            "total_requests": 3231,
+            "completed_requests": 3231,
+            "error_count": 0,
+            "status_counts": {
+              "200": 3231
+            },
+            "latency_ms": {
+              "mean": 199.87588554750852,
+              "p50": 197.702014,
+              "p95": 304.073401,
+              "p99": 332.432826
+            },
+            "attempts_per_sec": 317.05229018259433
+          }
+        },
+        "body_1m_allow": {
+          "0waf": {
+            "requests_per_sec": 181.89727020858086,
+            "elapsed_seconds": 10.319011373,
+            "total_requests": 1877,
+            "completed_requests": 1877,
+            "error_count": 0,
+            "status_counts": {
+              "200": 1877
+            },
+            "latency_ms": {
+              "mean": 346.60263613958443,
+              "p50": 334.335313,
+              "p95": 574.535027,
+              "p99": 662.269468
+            },
+            "attempts_per_sec": 181.89727020858086
+          },
+          "safeline": {
+            "requests_per_sec": 44.73526410451742,
+            "elapsed_seconds": 11.13215737,
+            "total_requests": 498,
+            "completed_requests": 498,
+            "error_count": 0,
+            "status_counts": {
+              "200": 498
+            },
+            "latency_ms": {
+              "mean": 1370.318166441767,
+              "p50": 1465.770101,
+              "p95": 1570.59048,
+              "p99": 1704.152029
+            },
+            "attempts_per_sec": 44.73526410451742
+          },
+          "aawaf": {
+            "requests_per_sec": 107.82683398096248,
+            "elapsed_seconds": 10.312831778,
+            "total_requests": 1112,
+            "completed_requests": 1112,
+            "error_count": 0,
+            "status_counts": {
+              "200": 1112
+            },
+            "latency_ms": {
+              "mean": 587.0274005044964,
+              "p50": 514.358888,
+              "p95": 1412.441516,
+              "p99": 1766.156456
+            },
+            "attempts_per_sec": 107.82683398096248
+          },
+          "modsecurity": {
+            "requests_per_sec": 19.15097694768119,
+            "elapsed_seconds": 11.800964547,
+            "total_requests": 226,
+            "completed_requests": 226,
+            "error_count": 0,
+            "status_counts": {
+              "200": 226
+            },
+            "latency_ms": {
+              "mean": 3108.07389629646,
+              "p50": 2965.984295,
+              "p95": 5466.26318,
+              "p99": 7472.849475
+            },
+            "attempts_per_sec": 19.15097694768119
+          }
+        }
+      },
+      "peak_rss_kib": {
+        "0waf": 326656.0,
+        "safeline": 1228800.0,
+        "aawaf": 1558183.936,
+        "modsecurity": 559206.4
+      },
+      "worker_processes": {
+        "0waf": 8,
+        "safeline": 8,
+        "aawaf": 8,
+        "modsecurity": 8
+      },
+      "rawResults": {
+        "0waf": "bed45af480542317b9136aa3e8400924c0b27cfa3e88287e3a5892e30e745b02",
+        "safeline": "23d897dd89b7b6f886b75f847083b21a05f84562a2b008d8d9d80bf0d5d41648",
+        "aawaf": "4aa23154bf3b1e90cbc853c5dec65f2c7c494c1ddd67eb84226478c63dcbbaa5",
+        "modsecurity": "154c4e776b7f776d618a71e303ddbd2c497ece01f00a11ed30334f3e285d316e"
+      },
+      "notes": [
+        "Controlled synthetic keep-alive HTTP requests against a disposable loopback or host-network Go upstream on one workstation.",
+        "benign_get sends GET / (expects 200) and attack_get sends GET /?id=1%27%20or%201=1-- (expects 403).",
+        "POST body scenarios send benign application/x-www-form-urlencoded bodies of 4 KiB, 64 KiB, and 1 MiB (expect 200).",
+        "All four targets are pinned to 8 worker processes and the observed counts are recorded in the report; client_body_buffer_size=20m, client_header_buffer_size=8k, and large_client_header_buffers 4 64k are normalized across targets.",
+        "0waf, aaWAF, and ModSecurity use an upstream keepalive pool of 128; SafeLine uses its packaged detector/upstream path.",
+        "Peak RSS sums Docker MemUsage for the WAF data-plane containers listed in the BlazeHTTP report across all synthetic scenarios; aaWAF MySQL is excluded.",
+        "ModSecurity benchmark env overrides MODSEC_REQ_BODY_NOFILES_LIMIT=2097152 so the 1 MiB POST body is inspected instead of rejected at the 128 KiB image default."
+      ],
+      "sha256": "b78cf7b14953e99fe2c61f9b75f06e3a629560aa4c9c079d950fb8fad718c7e6"
+    }
+  }
+]
