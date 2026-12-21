@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import urllib.parse
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from ..errors import PerfFailure
 from ..proc import run_command
@@ -21,6 +23,96 @@ ROLLING_IMAGE_TAGS = frozenset(
         "apache-alpine",
     }
 )
+_IMAGE_REF_RE = re.compile(
+    r"^(?:(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?)/)?"
+    r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
+    r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?"
+    r"(?:@(?:sha256:[a-fA-F0-9]{64}|[A-Za-z0-9_+.-]+:[A-Za-z0-9=_-]+))?$"
+)
+_DIGEST_SUFFIX_RE = re.compile(
+    r"@(?:sha256:[a-fA-F0-9]{64}|[A-Za-z0-9_+.-]+:[A-Za-z0-9=_-]+)$"
+)
+_COMPOSE_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "DOCKER_HOST",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CONTEXT",
+    "XDG_RUNTIME_DIR",
+)
+
+
+def redact_image_reference(ref: Any) -> str:
+    """Return a display-safe image reference with credentials/invalid data masked."""
+
+    text = str(ref).strip()
+    if not text:
+        return "[redacted-image-ref]"
+    if len(text) > 256:
+        return "[redacted-image-ref]"
+    if "://" in text:
+        try:
+            parts = urllib.parse.urlsplit(text)
+        except ValueError:
+            return "[redacted-image-ref]"
+        host = (parts.hostname or "").strip()
+        if not host or any(ch.isspace() or ord(ch) < 0x20 for ch in host):
+            return "[redacted-image-ref]"
+        return f"{parts.scheme.lower()}://***@{host}/[redacted]"
+    if "@" in text and not _DIGEST_SUFFIX_RE.search(text):
+        tail = text.rpartition("@")[2]
+        if not tail or any(ch.isspace() or ord(ch) < 0x20 for ch in tail):
+            return "[redacted-image-ref]"
+        candidate = "***@" + tail
+        if re.fullmatch(
+            r"\*\*\*@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?"
+            r"(?::[0-9]{1,5})?/[A-Za-z0-9._/-]+(?::[A-Za-z0-9_.-]+)?",
+            candidate,
+        ):
+            return candidate
+        return "[redacted-image-ref]"
+    if (
+        any(ch.isspace() or ord(ch) < 0x20 for ch in text)
+        or not _IMAGE_REF_RE.fullmatch(text)
+    ):
+        return "[redacted-image-ref]"
+    return text
+
+
+def validate_image_reference(ref: Any, *, label: str = "image reference") -> str:
+    """Reject malformed or credential-bearing image references."""
+
+    text = str(ref).strip() if ref is not None else ""
+    if (
+        not text
+        or len(text) > 256
+        or any(ch.isspace() or ord(ch) < 0x20 for ch in text)
+        or not _IMAGE_REF_RE.fullmatch(text)
+    ):
+        raise PerfFailure(
+            f"{label} is invalid or unsafe: {redact_image_reference(text)}"
+        )
+    return text
+
+
+def compose_subprocess_env(
+    source: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a minimal Docker Compose environment without host secrets."""
+
+    values = os.environ if source is None else source
+    return {
+        key: str(values[key])
+        for key in _COMPOSE_ENV_ALLOWLIST
+        if key in values and values[key] is not None
+    }
 
 
 @dataclass(frozen=True)
@@ -61,11 +153,16 @@ def run_docker(
     args: list[Any],
     *,
     timeout: float = 120.0,
+    env: Mapping[str, str] | None = None,
 ) -> Any:
     """Run a docker CLI command and return its CompletedProcess."""
 
+    command = [str(arg) for arg in args]
+    run_env = dict(env) if env is not None else None
+    if run_env is None and command and command[0] == "compose":
+        run_env = compose_subprocess_env()
     try:
-        return run_command(["docker", *args], timeout=timeout)
+        return run_command(["docker", *command], timeout=timeout, env=run_env)
     except OSError as exc:
         raise PerfFailure(f"failed to run docker: {exc}") from exc
 
@@ -90,15 +187,17 @@ def inspect_image(ref: str) -> DockerImage:
     result = run_docker(["image", "inspect", ref], timeout=30)
     if result.returncode != 0:
         detail = _tail(result.stderr or result.stdout)
+        safe_ref = redact_image_reference(ref)
         raise PerfFailure(
-            f"docker image inspect failed for {ref}"
+            f"docker image inspect failed for {safe_ref}"
             + (f": {detail}" if detail else "")
         )
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise PerfFailure(
-            f"docker image inspect returned invalid JSON for {ref}"
+            f"docker image inspect returned invalid JSON for "
+            f"{redact_image_reference(ref)}"
         ) from exc
     if (
         not isinstance(payload, list)
@@ -106,13 +205,15 @@ def inspect_image(ref: str) -> DockerImage:
         or not isinstance(payload[0], dict)
     ):
         raise PerfFailure(
-            f"docker image inspect returned no image data for {ref}"
+            f"docker image inspect returned no image data for "
+            f"{redact_image_reference(ref)}"
         )
     data = payload[0]
     image_id = data.get("Id")
     if not isinstance(image_id, str) or not image_id:
         raise PerfFailure(
-            f"docker image inspect returned no image ID for {ref}"
+            f"docker image inspect returned no image ID for "
+            f"{redact_image_reference(ref)}"
         )
     raw_digests = data.get("RepoDigests") or []
     repo_digests = tuple(str(item) for item in raw_digests if item)
@@ -158,7 +259,7 @@ def pull_image(ref: str, *, timeout: float = 1800.0) -> None:
     if result.returncode != 0:
         detail = _tail(result.stderr or result.stdout)
         raise PerfFailure(
-            f"docker pull failed for {ref}"
+            f"docker pull failed for {redact_image_reference(ref)}"
             + (f": {detail}" if detail else "")
             + "; use an explicit pinned local image/override for offline runs"
         )
@@ -215,7 +316,7 @@ def probe_image(image: str, script: str, *, timeout: float = 90.0) -> str:
     if result.returncode != 0:
         detail = _tail(result.stderr or result.stdout)
         raise PerfFailure(
-            f"container probe failed for {image}"
+            f"container probe failed for {redact_image_reference(image)}"
             + (f": {detail}" if detail else "")
         )
     return result.stdout

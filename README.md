@@ -176,8 +176,12 @@ python3 scripts/bench-four-targets.py \
   --rules /path/to/rules.json \
   --rules-source "official rules catalog" \
   --0waf-image 0waf/0waf:v0.1.0 \
+  --safeline-trust-compose \
   --output-dir reports/<run-id>
 ```
+
+Pass `--safeline-compose-sha256 <64-hex-sha256>` instead of
+`--safeline-trust-compose` to pin the official SafeLine compose digest.
 
 For each target (sequentially, with the single-target lease) the suite:
 
@@ -222,7 +226,9 @@ external paths.
 - **0waf external rules**: required via `--rules PATH` or `WAF_BENCH_RULES`;
   reports record source, version, and SHA-256.
 - **SafeLine**: official public compose and images; the compose file is
-  fetched at runtime, never copied into this repository.
+  fetched over HTTPS at runtime, never copied into this repository, and
+  requires an explicit `--compose-sha256` pin or `--trust-compose` opt-in plus
+  compose policy validation before startup.
 - **aaWAF**: official public packages are downloaded to ignored cache; reports
   record package SHA-256, `.ver`, and embedded image IDs.
 - **ModSecurity**: official rolling image is inspected and probed for CRS and

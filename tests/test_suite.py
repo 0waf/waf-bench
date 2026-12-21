@@ -230,6 +230,8 @@ class SuiteHelperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--rules", result.stdout)
         self.assertIn("--output-dir", result.stdout)
+        self.assertIn("--safeline-compose-sha256", result.stdout)
+        self.assertIn("--safeline-trust-compose", result.stdout)
         missing = subprocess.run(
             [sys.executable, str(script)],
             capture_output=True,

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -411,8 +410,12 @@ def _copy_keep_output(tmp: Path, keep_output: Path) -> None:
         tmp / "upstream.err",
     ]
     for artifact in artifacts:
-        if artifact.is_file():
-            shutil.copyfile(artifact, keep_output / artifact.name)
+        try:
+            harness.safe_copy_file(artifact, keep_output / artifact.name)
+        except FileNotFoundError:
+            continue
+        except PerfFailure as exc:
+            harness.log(f"skipping unsafe artifact {artifact.name}: {exc}")
     harness.log(f"kept measurement artifacts in {keep_output}")
 
 

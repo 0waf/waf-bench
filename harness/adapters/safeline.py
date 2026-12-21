@@ -27,6 +27,7 @@ from .base import (
     env_value,
     image_evidence,
     is_exact_version,
+    read_json_safe,
     sha256_bytes,
     source_record,
     tag_version,
@@ -38,9 +39,49 @@ from .base import (
 _VAR_RE = re.compile(
     r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)"
 )
+_VAR_TOKEN_RE = re.compile(
+    r"\$\$|\$\{([^}]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)"
+)
 _IMAGE_LINE_RE = re.compile(r"^\s*image:\s*(.+?)\s*$")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _RESET_PASSWORD_RE = re.compile(r"Initial password\s*[：:]\s*(\S+)")
+SAFELINE_IMAGE_VARIABLES = frozenset(
+    {
+        "IMAGE_PREFIX",
+        "IMAGE_TAG",
+        "ARCH_SUFFIX",
+        "REGION",
+        "RELEASE",
+        "POSTGRES_IMAGE",
+    }
+)
+SAFELINE_COMPOSE_VARIABLES = SAFELINE_IMAGE_VARIABLES | frozenset(
+    {
+        "SAFELINE_DIR",
+        "MGT_PORT",
+        "POSTGRES_PASSWORD",
+        "SUBNET_PREFIX",
+        "DETECTOR_MGMT_TOKEN",
+        "MGT_INTERNAL_TOKEN",
+        "MGT_LICENSE_INTEGRITY_KEY",
+        "DETECTOR_AES_KEY",
+    }
+)
+_SAFELINE_SECRET_VARIABLES = frozenset(
+    {
+        "POSTGRES_PASSWORD",
+        "DETECTOR_MGMT_TOKEN",
+        "MGT_INTERNAL_TOKEN",
+        "MGT_LICENSE_INTEGRITY_KEY",
+        "DETECTOR_AES_KEY",
+    }
+)
+_OFFICIAL_COMPOSE_HOST = "waf-ce.chaitin.cn"
+_OFFICIAL_COMPOSE_SUFFIXES = ("chaitin.cn",)
+_ALLOWED_CAP_ADD = frozenset({"NET_BIND_SERVICE"})
+_ALLOWED_READONLY_HOST_MOUNTS = frozenset({"/etc/localtime", "/etc/timezone"})
+_POLICY_REDACTED = "<redacted>"
+_SECRET_SCRUB = "***"
 _PROBE_SCRIPT = r"""
 for path in /app/version /app/build-metadata.json; do
     if [ -f "$path" ]; then
@@ -347,11 +388,16 @@ def expand_compose_variables(
     variables: Mapping[str, str],
     *,
     required_messages: Mapping[str, str] | None = None,
+    allowed_variables: frozenset[str] = SAFELINE_COMPOSE_VARIABLES,
 ) -> str:
-    """Expand compose-style ``${VAR}``/``${VAR:-default}``/``${VAR:?msg}``."""
+    """Expand compose-style variables from an explicit whitelist only."""
+
+    _scan_compose_expression(expression, allowed_variables)
 
     def replace(match: re.Match[str]) -> str:
         name = match.group(1) or match.group(4) or ""
+        if name not in allowed_variables:
+            raise PerfFailure(f"compose variable {name} is not allowed")
         operator = match.group(2) or ""
         default = match.group(3) or ""
         value = variables.get(name)
@@ -376,6 +422,83 @@ def expand_compose_variables(
         return str(value)
 
     return _VAR_RE.sub(replace, expression)
+
+
+def _strip_dollar_escapes(text: str) -> str:
+    return text.replace("$$", "")
+
+
+def _parse_variable_inner(inner: str) -> tuple[str, str] | None:
+    if "$" in inner:
+        raise PerfFailure("nested compose variable expressions are not allowed")
+    match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(.*)$", inner, re.DOTALL)
+    if match is None:
+        return None
+    name, rest = match.group(1), match.group(2)
+    if rest == "":
+        return name, ""
+    if rest.startswith(":-"):
+        return name, ":-"
+    if rest.startswith("-"):
+        return name, "-"
+    if rest.startswith(":?"):
+        return name, ":?"
+    if rest.startswith("?"):
+        return name, "?"
+    return name, rest
+
+
+def _scan_compose_expression(
+    expression: str,
+    allowed_variables: frozenset[str] = SAFELINE_COMPOSE_VARIABLES,
+) -> None:
+    """Reject unknown, nested, or malformed Compose variable references."""
+
+    if not isinstance(expression, str) or "$" not in expression:
+        return
+    position = 0
+    for match in _VAR_TOKEN_RE.finditer(expression):
+        segment = expression[position : match.start()]
+        if "${" in _strip_dollar_escapes(segment):
+            raise PerfFailure("malformed compose variable expression")
+        position = match.end()
+        token = match.group(0)
+        if token == "$$":
+            continue
+        if token.startswith("${"):
+            parsed = _parse_variable_inner(match.group(1) or "")
+            if parsed is None:
+                raise PerfFailure("unsupported compose variable expression")
+            name, operator = parsed
+            if name not in allowed_variables:
+                raise PerfFailure(f"compose variable {name} is not allowed")
+            if operator not in {"", ":-", "-", ":?", "?"}:
+                raise PerfFailure(
+                    f"unsupported operator for compose variable {name}"
+                )
+        else:
+            name = match.group(2) or ""
+            if name not in allowed_variables:
+                raise PerfFailure(f"compose variable {name} is not allowed")
+    tail = expression[position:]
+    if "${" in _strip_dollar_escapes(tail):
+        raise PerfFailure("malformed compose variable expression")
+
+
+def _validate_compose_tree_variables(
+    value: Any,
+    allowed_variables: frozenset[str] = SAFELINE_COMPOSE_VARIABLES,
+) -> None:
+    if isinstance(value, str):
+        _scan_compose_expression(value, allowed_variables)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_compose_tree_variables(item, allowed_variables)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                _scan_compose_expression(key, allowed_variables)
+            _validate_compose_tree_variables(item, allowed_variables)
 
 
 def _role_for_image(ref: str) -> str:
@@ -408,12 +531,1128 @@ def _random_secret(length: int, alphabet: str = string.ascii_letters + string.di
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
+class _ComposeYamlError(ValueError):
+    pass
+
+
+class _YamlLine:
+    __slots__ = ("indent", "content", "lineno")
+
+    def __init__(self, indent: int, content: str, lineno: int) -> None:
+        self.indent = indent
+        self.content = content
+        self.lineno = lineno
+
+
+def _strip_yaml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    index = 0
+    while index < len(line):
+        ch = line[index]
+        if in_single:
+            if ch == "'":
+                if index + 1 < len(line) and line[index + 1] == "'":
+                    index += 2
+                    continue
+                in_single = False
+        elif in_double:
+            if ch == "\\":
+                index += 2
+                continue
+            if ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch == "#" and (index == 0 or line[index - 1].isspace()):
+                return line[:index]
+        index += 1
+    return line
+
+
+def _scalar_from_plain(raw: str) -> Any:
+    text = raw.strip()
+    if not text or text.lower() in {"null", "~"}:
+        return None
+    if text.lower() == "true":
+        return True
+    if text.lower() == "false":
+        return False
+    return text
+
+
+def _parse_env_file(text: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        key, sep, value = stripped.partition("=")
+        if not sep:
+            continue
+        values[key.strip()] = value.strip()
+    return values
+
+
+def _scrub_secret_values(text: str, secrets: list[str]) -> str:
+    cleaned = str(text)
+    for secret in secrets:
+        if secret and len(secret) >= 6:
+            cleaned = cleaned.replace(secret, _SECRET_SCRUB)
+    return cleaned
+
+
+def _read_quoted_prefix(text: str, start: int, lineno: int) -> tuple[str, int]:
+    quote = text[start]
+    index = start + 1
+    if quote == "'":
+        chars: list[str] = []
+        while index < len(text):
+            ch = text[index]
+            if ch == "'":
+                if index + 1 < len(text) and text[index + 1] == "'":
+                    chars.append("'")
+                    index += 2
+                    continue
+                return "".join(chars), index + 1
+            chars.append(ch)
+            index += 1
+        raise _ComposeYamlError(f"line {lineno}: unterminated single-quoted scalar")
+    escaped = False
+    while index < len(text):
+        ch = text[index]
+        if escaped:
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == '"':
+            raw = text[start : index + 1]
+            try:
+                decoded = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise _ComposeYamlError(
+                    f"line {lineno}: invalid double-quoted scalar"
+                ) from exc
+            if not isinstance(decoded, str):
+                raise _ComposeYamlError(
+                    f"line {lineno}: invalid double-quoted scalar"
+                )
+            return decoded, index + 1
+        index += 1
+    raise _ComposeYamlError(f"line {lineno}: unterminated double-quoted scalar")
+
+
+class _FlowParser:
+    def __init__(self, text: str, lineno: int) -> None:
+        self.text = text
+        self.pos = 0
+        self.lineno = lineno
+
+    def parse(self) -> Any:
+        value = self._value()
+        self._ws()
+        if self.pos != len(self.text):
+            raise _ComposeYamlError(
+                f"line {self.lineno}: trailing flow collection content"
+            )
+        return value
+
+    def _ws(self) -> None:
+        while self.pos < len(self.text) and self.text[self.pos] in " \t":
+            self.pos += 1
+
+    def _peek(self) -> str:
+        return self.text[self.pos] if self.pos < len(self.text) else ""
+
+    def _value(self) -> Any:
+        self._ws()
+        ch = self._peek()
+        if not ch:
+            return None
+        if ch == "[":
+            return self._list()
+        if ch == "{":
+            return self._dict()
+        if ch in {"'", '"'}:
+            value, self.pos = _read_quoted_prefix(
+                self.text, self.pos, self.lineno
+            )
+            return value
+        if ch in {"&", "*", "!"}:
+            raise _ComposeYamlError(
+                f"line {self.lineno}: YAML anchors/aliases/tags are not supported"
+            )
+        return self._plain(is_key=False)
+
+    def _plain(self, *, is_key: bool) -> Any:
+        start = self.pos
+        while self.pos < len(self.text):
+            ch = self.text[self.pos]
+            if ch in ",]}":
+                break
+            if is_key and ch == ":":
+                nxt = (
+                    self.text[self.pos + 1]
+                    if self.pos + 1 < len(self.text)
+                    else ""
+                )
+                if not nxt or nxt.isspace() or nxt in ",}]":
+                    break
+            self.pos += 1
+        raw = self.text[start : self.pos].strip()
+        if raw[:1] in {"&", "*", "!"}:
+            raise _ComposeYamlError(
+                f"line {self.lineno}: YAML anchors/aliases/tags are not supported"
+            )
+        if raw == "<<":
+            raise _ComposeYamlError(
+                f"line {self.lineno}: YAML merge keys are not supported"
+            )
+        return _scalar_from_plain(raw)
+
+    def _list(self) -> list[Any]:
+        self.pos += 1
+        items: list[Any] = []
+        self._ws()
+        if self._peek() == "]":
+            self.pos += 1
+            return items
+        while True:
+            items.append(self._value())
+            self._ws()
+            ch = self._peek()
+            if ch == ",":
+                self.pos += 1
+                self._ws()
+                if self._peek() == "]":
+                    self.pos += 1
+                    return items
+                continue
+            if ch == "]":
+                self.pos += 1
+                return items
+            raise _ComposeYamlError(
+                f"line {self.lineno}: invalid flow sequence"
+            )
+
+    def _dict(self) -> dict[str, Any]:
+        self.pos += 1
+        result: dict[str, Any] = {}
+        self._ws()
+        if self._peek() == "}":
+            self.pos += 1
+            return result
+        while True:
+            self._ws()
+            if self._peek() in {"'", '"'}:
+                key, self.pos = _read_quoted_prefix(
+                    self.text, self.pos, self.lineno
+                )
+            else:
+                key = self._plain(is_key=True)
+            if key is None or isinstance(key, (dict, list)):
+                raise _ComposeYamlError(
+                    f"line {self.lineno}: invalid flow mapping key"
+                )
+            key_text = str(key)
+            self._ws()
+            if self._peek() != ":":
+                raise _ComposeYamlError(
+                    f"line {self.lineno}: expected ':' in flow mapping"
+                )
+            self.pos += 1
+            item = self._value()
+            if key_text in result:
+                raise _ComposeYamlError(
+                    f"line {self.lineno}: duplicate key in flow mapping"
+                )
+            result[key_text] = item
+            self._ws()
+            ch = self._peek()
+            if ch == ",":
+                self.pos += 1
+                self._ws()
+                if self._peek() == "}":
+                    self.pos += 1
+                    return result
+                continue
+            if ch == "}":
+                self.pos += 1
+                return result
+            raise _ComposeYamlError(
+                f"line {self.lineno}: invalid flow mapping"
+            )
+
+
+def _parse_yaml_key(raw_key: str, lineno: int) -> str:
+    key = raw_key.strip()
+    if not key:
+        raise _ComposeYamlError(f"line {lineno}: empty mapping key")
+    if key[0] in {"'", '"'}:
+        value, end = _read_quoted_prefix(key, 0, lineno)
+        if end != len(key):
+            raise _ComposeYamlError(
+                f"line {lineno}: trailing data after mapping key"
+            )
+        return value
+    if key[0] in {"&", "*", "!", "?"}:
+        raise _ComposeYamlError(
+            f"line {lineno}: unsupported YAML mapping key"
+        )
+    if key == "<<":
+        raise _ComposeYamlError(
+            f"line {lineno}: YAML merge keys are not supported"
+        )
+    return key
+
+
+def _try_split_key_value(
+    content: str,
+    lineno: int,
+) -> tuple[str, str] | None:
+    in_single = False
+    in_double = False
+    depth = 0
+    index = 0
+    while index < len(content):
+        ch = content[index]
+        if in_single:
+            if ch == "'":
+                if index + 1 < len(content) and content[index + 1] == "'":
+                    index += 2
+                    continue
+                in_single = False
+        elif in_double:
+            if ch == "\\":
+                index += 2
+                continue
+            if ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            elif ch == ":" and depth == 0:
+                if index + 1 == len(content) or content[index + 1].isspace():
+                    raw_key = content[:index].strip()
+                    if not raw_key:
+                        raise _ComposeYamlError(
+                            f"line {lineno}: empty mapping key"
+                        )
+                    return (
+                        _parse_yaml_key(raw_key, lineno),
+                        content[index + 1 :].strip(),
+                    )
+        index += 1
+    return None
+
+
+def _split_key_value(content: str, lineno: int) -> tuple[str, str]:
+    split = _try_split_key_value(content, lineno)
+    if split is None:
+        raise _ComposeYamlError(f"line {lineno}: expected key: value")
+    return split
+
+
+def _parse_inline_value(text: str, lineno: int) -> Any:
+    text = text.strip()
+    if not text:
+        return None
+    if text[0] in "[{":
+        return _FlowParser(text, lineno).parse()
+    if text[0] in {"'", '"'}:
+        value, end = _read_quoted_prefix(text, 0, lineno)
+        if end != len(text):
+            raise _ComposeYamlError(
+                f"line {lineno}: trailing data after quoted scalar"
+            )
+        return value
+    if text[0] in {"&", "*", "!"}:
+        raise _ComposeYamlError(
+            f"line {lineno}: YAML anchors/aliases/tags are not supported"
+        )
+    return _scalar_from_plain(text)
+
+
+class _MiniYaml:
+    """Small YAML subset parser for Compose files that fails closed."""
+
+    def __init__(self, text: str) -> None:
+        self.raw_lines = text.splitlines()
+        self.pos = 0
+        self.lookahead: _YamlLine | None = None
+        self.has_lookahead = False
+
+    def _read_line(self) -> _YamlLine | None:
+        while self.pos < len(self.raw_lines):
+            raw = self.raw_lines[self.pos]
+            self.pos += 1
+            lineno = self.pos
+            if "\x00" in raw or "\x7f" in raw:
+                raise _ComposeYamlError(
+                    f"line {lineno}: control character in YAML"
+                )
+            leading = raw[: len(raw) - len(raw.lstrip(" \t"))]
+            if "\t" in leading:
+                raise _ComposeYamlError(
+                    f"line {lineno}: tab indentation is not supported"
+                )
+            indent = len(leading)
+            content = raw[indent:]
+            stripped = _strip_yaml_comment(content).rstrip()
+            if not stripped.strip():
+                continue
+            if indent == 0 and stripped in {"---", "..."}:
+                if stripped == "...":
+                    self.pos = len(self.raw_lines)
+                    return None
+                continue
+            if indent == 0 and stripped.startswith("%"):
+                raise _ComposeYamlError(
+                    f"line {lineno}: YAML directives are not supported"
+                )
+            return _YamlLine(indent=indent, content=stripped.strip(), lineno=lineno)
+        return None
+
+    def _peek(self) -> _YamlLine | None:
+        if not self.has_lookahead:
+            self.lookahead = self._read_line()
+            self.has_lookahead = True
+        return self.lookahead
+
+    def _consume(self) -> _YamlLine | None:
+        line = self._peek()
+        self.has_lookahead = False
+        self.lookahead = None
+        return line
+
+    def parse(self) -> Any:
+        line = self._peek()
+        if line is None:
+            return None
+        if line.indent != 0:
+            raise _ComposeYamlError(
+                f"line {line.lineno}: document must start at column 0"
+            )
+        if line.content == "-" or line.content.startswith("- "):
+            value = self._parse_sequence(0)
+        else:
+            value = self._parse_mapping(0)
+        leftover = self._peek()
+        if leftover is not None:
+            raise _ComposeYamlError(
+                f"line {leftover.lineno}: unexpected trailing content"
+            )
+        return value
+
+    def _parse_block(self, indent: int) -> Any:
+        line = self._peek()
+        if line is None or line.indent < indent:
+            return None
+        if line.indent > indent:
+            raise _ComposeYamlError(
+                f"line {line.lineno}: unexpected indentation"
+            )
+        if line.content == "-" or line.content.startswith("- "):
+            return self._parse_sequence(indent)
+        return self._parse_mapping(indent)
+
+    def _assign_entry(
+        self,
+        mapping: dict[str, Any],
+        key: str,
+        rest: str,
+        indent: int,
+        lineno: int,
+    ) -> None:
+        if key in mapping:
+            raise _ComposeYamlError(
+                f"line {lineno}: duplicate mapping key"
+            )
+        if rest == "":
+            nxt = self._peek()
+            if nxt is not None and nxt.indent > indent:
+                mapping[key] = self._parse_block(nxt.indent)
+            elif (
+                nxt is not None
+                and nxt.indent == indent
+                and (nxt.content == "-" or nxt.content.startswith("- "))
+            ):
+                mapping[key] = self._parse_sequence(indent)
+            else:
+                mapping[key] = None
+            return
+        if rest[0] in "|>":
+            mapping[key] = self._read_block_scalar(indent, rest, lineno)
+            return
+        mapping[key] = _parse_inline_value(rest, lineno)
+
+    def _parse_mapping(self, indent: int) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        while True:
+            line = self._peek()
+            if line is None or line.indent < indent:
+                break
+            if line.indent > indent:
+                raise _ComposeYamlError(
+                    f"line {line.lineno}: unexpected indentation"
+                )
+            if line.content == "-" or line.content.startswith("- "):
+                break
+            self._consume()
+            key, rest = _split_key_value(line.content, line.lineno)
+            self._assign_entry(result, key, rest, indent, line.lineno)
+        return result
+
+    def _parse_sequence(self, indent: int) -> list[Any]:
+        result: list[Any] = []
+        while True:
+            line = self._peek()
+            if line is None or line.indent < indent:
+                break
+            if line.indent > indent:
+                raise _ComposeYamlError(
+                    f"line {line.lineno}: unexpected indentation"
+                )
+            if not (line.content == "-" or line.content.startswith("- ")):
+                break
+            self._consume()
+            item_text = line.content[1:].strip() if line.content != "-" else ""
+            if not item_text:
+                nxt = self._peek()
+                if nxt is not None and nxt.indent > indent:
+                    result.append(self._parse_block(nxt.indent))
+                else:
+                    result.append(None)
+                continue
+            if item_text[0] in "|>":
+                result.append(
+                    self._read_block_scalar(indent, item_text, line.lineno)
+                )
+                continue
+            split = _try_split_key_value(item_text, line.lineno)
+            if split is not None:
+                key, rest = split
+                item_indent = indent + 2
+                mapping: dict[str, Any] = {}
+                self._assign_entry(mapping, key, rest, item_indent, line.lineno)
+                while True:
+                    nxt = self._peek()
+                    if nxt is None or nxt.indent < item_indent:
+                        break
+                    if nxt.indent > item_indent:
+                        raise _ComposeYamlError(
+                            f"line {nxt.lineno}: unexpected indentation"
+                        )
+                    if nxt.content == "-" or nxt.content.startswith("- "):
+                        break
+                    self._consume()
+                    sub_key, sub_rest = _split_key_value(
+                        nxt.content, nxt.lineno
+                    )
+                    self._assign_entry(
+                        mapping, sub_key, sub_rest, item_indent, nxt.lineno
+                    )
+                result.append(mapping)
+                continue
+            if item_text == "-" or item_text.startswith("- "):
+                raise _ComposeYamlError(
+                    f"line {line.lineno}: nested inline sequences are not supported"
+                )
+            result.append(_parse_inline_value(item_text, line.lineno))
+            nxt = self._peek()
+            if nxt is not None and nxt.indent > indent:
+                raise _ComposeYamlError(
+                    f"line {nxt.lineno}: unexpected indentation"
+                )
+        return result
+
+    def _read_block_scalar(
+        self,
+        parent_indent: int,
+        header: str,
+        lineno: int,
+    ) -> str:
+        if self.has_lookahead:
+            raise _ComposeYamlError(
+                f"line {lineno}: invalid block scalar position"
+            )
+        style = header[0]
+        chomping = "clip"
+        explicit_indent: int | None = None
+        for ch in header[1:].strip():
+            if ch == "-":
+                chomping = "strip"
+            elif ch == "+":
+                chomping = "keep"
+            elif ch.isdigit() and ch != "0" and explicit_indent is None:
+                explicit_indent = int(ch)
+            else:
+                raise _ComposeYamlError(
+                    f"line {lineno}: unsupported block scalar header"
+                )
+        lines: list[str] = []
+        block_indent: int | None = (
+            parent_indent + explicit_indent
+            if explicit_indent is not None
+            else None
+        )
+        while self.pos < len(self.raw_lines):
+            raw = self.raw_lines[self.pos]
+            if not raw.strip():
+                lines.append("")
+                self.pos += 1
+                continue
+            leading = raw[: len(raw) - len(raw.lstrip(" \t"))]
+            if "\t" in leading:
+                raise _ComposeYamlError(
+                    f"line {self.pos + 1}: tab indentation is not supported"
+                )
+            indent = len(leading)
+            if indent <= parent_indent:
+                break
+            if block_indent is None:
+                block_indent = indent
+            if indent < block_indent:
+                raise _ComposeYamlError(
+                    f"line {self.pos + 1}: invalid block scalar indentation"
+                )
+            lines.append(raw[block_indent:])
+            self.pos += 1
+        trailing_blanks = 0
+        while lines and lines[-1] == "":
+            lines.pop()
+            trailing_blanks += 1
+        if style == ">":
+            chunks: list[str] = []
+            previous_blank = True
+            for item in lines:
+                if item == "":
+                    chunks.append("\n")
+                    previous_blank = True
+                else:
+                    if not previous_blank:
+                        chunks.append(" ")
+                    chunks.append(item)
+                    previous_blank = False
+            text = "".join(chunks)
+        else:
+            text = "\n".join(lines)
+        if lines:
+            if chomping != "strip":
+                text += "\n"
+            if chomping == "keep":
+                text += "\n" * trailing_blanks
+        return text
+
+
+def parse_compose_document(text: str) -> dict[str, Any]:
+    """Parse the supported Compose YAML subset; fail closed on unsafe syntax."""
+
+    try:
+        document = _MiniYaml(text).parse()
+    except _ComposeYamlError as exc:
+        raise PerfFailure(f"SafeLine compose is not valid YAML: {exc}") from exc
+    if not isinstance(document, dict):
+        raise PerfFailure("SafeLine compose must be a YAML mapping")
+    return document
+
+
+def _is_falsey(value: Any) -> bool:
+    if value is None or value is False:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in {"", "false", "no", "off", "0"}
+    if isinstance(value, (int, float)):
+        return value == 0
+    return False
+
+
+def _expand_policy_value(
+    value: Any,
+    variables: Mapping[str, str],
+    *,
+    allowed_variables: frozenset[str] = SAFELINE_COMPOSE_VARIABLES,
+) -> Any:
+    if isinstance(value, str):
+        return expand_compose_variables(
+            value,
+            variables,
+            allowed_variables=allowed_variables,
+        )
+    return value
+
+
+def _as_string_list(value: Any, label: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        items: list[str] = []
+        for item in value:
+            if item is None:
+                continue
+            if isinstance(item, (dict, list)):
+                raise PerfFailure(f"SafeLine compose {label} has an invalid entry")
+            items.append(str(item))
+        return items
+    if isinstance(value, dict):
+        return [str(key) for key in value]
+    return [str(value)]
+
+
+def _path_within(child: str, parent: str) -> bool:
+    try:
+        return os.path.commonpath([child, parent]) == parent
+    except ValueError:
+        return False
+
+
+def _validate_host_mount_source(
+    source: str,
+    *,
+    compose_dir: Path,
+    safeline_dir: Path,
+    readonly: bool,
+) -> None:
+    raw = source.strip()
+    if not raw or _POLICY_REDACTED in raw:
+        raise PerfFailure(
+            "SafeLine compose bind mount source is invalid or contains a secret"
+        )
+    normalized = os.path.normpath(raw)
+    if normalized in _ALLOWED_READONLY_HOST_MOUNTS:
+        if readonly:
+            return
+        raise PerfFailure(
+            "SafeLine compose may only mount allowlisted host files read-only"
+        )
+    root_real = os.path.realpath(str(safeline_dir))
+    if raw.startswith("/"):
+        candidate = raw
+    else:
+        candidate = os.path.join(str(compose_dir), raw)
+    real_path = os.path.realpath(candidate)
+    if real_path == "/" or not _path_within(real_path, root_real):
+        raise PerfFailure(
+            "SafeLine compose host bind mount escapes SAFELINE_DIR and was rejected"
+        )
+
+
+def _validate_service_volumes(
+    raw_volumes: Any,
+    variables: Mapping[str, str],
+    *,
+    compose_dir: Path,
+    safeline_dir: Path,
+) -> None:
+    if raw_volumes is None:
+        return
+    if not isinstance(raw_volumes, list):
+        raise PerfFailure("SafeLine compose service volumes must be a list")
+    for entry in raw_volumes:
+        if isinstance(entry, str):
+            value = _expand_policy_value(entry, variables)
+            if not isinstance(value, str):
+                raise PerfFailure("SafeLine compose volume entry is invalid")
+            parts = value.split(":")
+            if len(parts) > 3:
+                raise PerfFailure("SafeLine compose volume entry is invalid")
+            if len(parts) == 1:
+                if not parts[0].strip().startswith("/"):
+                    raise PerfFailure(
+                        "SafeLine compose volume target must be an absolute path"
+                    )
+                continue
+            source = parts[0].strip()
+            target = parts[1].strip()
+            options = parts[2].strip().lower() if len(parts) == 3 else ""
+            if not source or not target.startswith("/"):
+                raise PerfFailure("SafeLine compose volume entry is invalid")
+            readonly = "ro" in {
+                item.strip() for item in options.split(",") if item.strip()
+            }
+            if (
+                source.startswith("/")
+                or source.startswith(".")
+                or source.startswith("~")
+                or "/" in source
+            ):
+                _validate_host_mount_source(
+                    source,
+                    compose_dir=compose_dir,
+                    safeline_dir=safeline_dir,
+                    readonly=readonly,
+                )
+            elif not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", source):
+                raise PerfFailure(
+                    "SafeLine compose named volume reference is invalid"
+                )
+            continue
+        if isinstance(entry, dict):
+            raw_source = entry.get("source")
+            source_value = (
+                _expand_policy_value(raw_source, variables)
+                if raw_source is not None
+                else None
+            )
+            source = (
+                str(source_value).strip()
+                if isinstance(source_value, str)
+                else ""
+            )
+            target = str(entry.get("target") or "").strip()
+            kind = str(entry.get("type") or "volume").strip().lower()
+            if target and not target.startswith("/"):
+                raise PerfFailure(
+                    "SafeLine compose volume target must be an absolute path"
+                )
+            if kind == "bind":
+                if not source:
+                    raise PerfFailure(
+                        "SafeLine compose bind mount is missing a source"
+                    )
+                _validate_host_mount_source(
+                    source,
+                    compose_dir=compose_dir,
+                    safeline_dir=safeline_dir,
+                    readonly=not _is_falsey(entry.get("read_only")),
+                )
+            elif kind == "volume":
+                if source and (
+                    source.startswith("/")
+                    or source.startswith(".")
+                    or source.startswith("~")
+                    or "/" in source
+                ):
+                    raise PerfFailure(
+                        "SafeLine compose volume source must be a named volume"
+                    )
+            elif kind == "tmpfs":
+                continue
+            else:
+                raise PerfFailure(
+                    "SafeLine compose uses an unsupported volume type"
+                )
+            continue
+        raise PerfFailure("SafeLine compose volume entry is invalid")
+
+
+def _validate_top_level_volumes(raw_volumes: Any) -> None:
+    if raw_volumes is None:
+        return
+    if not isinstance(raw_volumes, dict):
+        raise PerfFailure("SafeLine compose volumes section must be a mapping")
+    for name, config in raw_volumes.items():
+        if config is None:
+            continue
+        if not isinstance(config, dict):
+            raise PerfFailure(
+                f"SafeLine compose volume {name!r} definition is invalid"
+            )
+        driver = str(config.get("driver") or "local").strip().lower()
+        if driver != "local":
+            raise PerfFailure(
+                f"SafeLine compose volume {name!r} uses a disallowed driver"
+            )
+        driver_opts = config.get("driver_opts")
+        if driver_opts:
+            raise PerfFailure(
+                f"SafeLine compose volume {name!r} uses disallowed driver_opts"
+            )
+        if config.get("external"):
+            raise PerfFailure(
+                f"SafeLine compose volume {name!r} may not reference an external volume"
+            )
+
+
+def validate_compose_policy(
+    compose_text: str,
+    variables: Mapping[str, str],
+    *,
+    safeline_dir: Path,
+    compose_dir: Path,
+) -> dict[str, Any]:
+    """Validate SafeLine Compose variables, images, and container policy."""
+
+    document = parse_compose_document(compose_text)
+    _validate_compose_tree_variables(document)
+    allowed_top_level = {
+        "version",
+        "name",
+        "services",
+        "networks",
+        "volumes",
+        "x-*",
+    }
+    for key in document:
+        if key == "include":
+            raise PerfFailure("SafeLine compose include files are not allowed")
+        if key in {"configs", "secrets"} and document.get(key):
+            raise PerfFailure(
+                f"SafeLine compose {key} host files are not allowed"
+            )
+        if key.startswith("x-"):
+            continue
+        if key not in allowed_top_level:
+            raise PerfFailure(
+                f"SafeLine compose top-level key is not allowed: {key}"
+            )
+    _validate_top_level_volumes(document.get("volumes"))
+    services = document.get("services")
+    if not isinstance(services, dict) or not services:
+        raise PerfFailure("SafeLine compose must define at least one service")
+
+    images: list[str] = []
+    for service_name, service in services.items():
+        if not isinstance(service, dict):
+            raise PerfFailure(
+                f"SafeLine compose service {service_name!r} must be a mapping"
+            )
+        context = f"SafeLine compose service {service_name!r}"
+        if "privileged" in service:
+            privileged = _expand_policy_value(service.get("privileged"), variables)
+            if not _is_falsey(privileged):
+                raise PerfFailure(f"{context} may not run privileged")
+        if service.get("build"):
+            raise PerfFailure(f"{context} may not build images")
+        if service.get("extends"):
+            raise PerfFailure(f"{context} may not use extends")
+        if service.get("runtime"):
+            raise PerfFailure(f"{context} may not select a custom runtime")
+        for key in (
+            "devices",
+            "device_cgroup_rules",
+            "device_requests",
+            "volumes_from",
+            "env_file",
+            "configs",
+            "secrets",
+            "pid",
+            "ipc",
+            "uts",
+            "userns_mode",
+            "cgroup",
+            "cgroup_parent",
+        ):
+            if key in service:
+                value = service.get(key)
+                if key in {"devices", "device_cgroup_rules", "device_requests"}:
+                    if value is not None and value != [] and value != "":
+                        raise PerfFailure(f"{context} may not use {key}")
+                elif value is not None and value != [] and value != "":
+                    raise PerfFailure(f"{context} may not use {key}")
+
+        cap_add = _as_string_list(service.get("cap_add"), "cap_add")
+        for item in cap_add:
+            expanded = _expand_policy_value(item, variables)
+            capability = str(expanded).strip().upper()
+            if capability.startswith("CAP_"):
+                capability = capability[4:]
+            if capability not in _ALLOWED_CAP_ADD:
+                raise PerfFailure(
+                    f"{context} requests a disallowed capability: {capability or 'ALL'}"
+                )
+
+        for item in _as_string_list(service.get("security_opt"), "security_opt"):
+            expanded = _expand_policy_value(item, variables)
+            option = str(expanded).strip().lower()
+            if any(
+                bad in option
+                for bad in (
+                    "unconfined",
+                    "disable",
+                    "no-new-privileges:false",
+                    "no-new-privileges=false",
+                )
+            ):
+                raise PerfFailure(
+                    f"{context} uses a disallowed security_opt"
+                )
+            if option.startswith(("seccomp=", "seccomp:")) and not option.endswith(
+                ":default"
+            ):
+                raise PerfFailure(
+                    f"{context} uses a custom seccomp profile"
+                )
+            if option.startswith(("apparmor=", "apparmor:")) and not option.endswith(
+                ":docker-default"
+            ):
+                raise PerfFailure(
+                    f"{context} uses a custom AppArmor profile"
+                )
+
+        network_mode = _expand_policy_value(
+            service.get("network_mode"), variables
+        )
+        if network_mode is not None:
+            mode = str(network_mode).strip().lower()
+            if mode and (
+                mode.startswith("container:")
+                or mode
+                not in {"host", "bridge", "default", "none"}
+                and not mode.startswith("service:")
+            ):
+                raise PerfFailure(
+                    f"{context} uses a disallowed network_mode"
+                )
+
+        sysctls = service.get("sysctls")
+        if sysctls:
+            if str(network_mode or "").strip().lower() == "host":
+                raise PerfFailure(
+                    f"{context} may not set sysctls with host networking"
+                )
+            if isinstance(sysctls, dict):
+                keys = [str(key) for key in sysctls]
+            else:
+                keys = [
+                    str(item).split("=", 1)[0]
+                    for item in _as_string_list(sysctls, "sysctls")
+                ]
+            for key in keys:
+                if key.strip().lower().startswith(
+                    ("kernel.", "vm.", "fs.")
+                ):
+                    raise PerfFailure(
+                        f"{context} sets a disallowed sysctl"
+                    )
+
+        _validate_service_volumes(
+            service.get("volumes"),
+            variables,
+            compose_dir=compose_dir,
+            safeline_dir=safeline_dir,
+        )
+
+        raw_image = service.get("image")
+        if not isinstance(raw_image, str) or not raw_image.strip():
+            raise PerfFailure(f"{context} has no image reference")
+        image = expand_compose_variables(
+            raw_image,
+            variables,
+            allowed_variables=SAFELINE_IMAGE_VARIABLES,
+        ).strip()
+        images.append(
+            docker_utils.validate_image_reference(
+                image,
+                label=f"{context} image",
+            )
+        )
+    return {"services": list(services.keys()), "images": images}
+
+
 class SafeLineAdapter(BaseAdapter):
     target_id = "safeline"
     site_target = "safeline"
 
     def __init__(self) -> None:
         self._last_compose_bytes: bytes | None = None
+
+    def _expected_compose_sha256(
+        self,
+        options: ResolveOptions,
+        manifest: dict[str, Any],
+    ) -> str | None:
+        resolution = manifest.get("version_resolution", {})
+        candidates = [
+            options.compose_sha256,
+            env_value(options, "WAF_BENCH_SAFELINE_COMPOSE_SHA256"),
+            str(resolution.get("compose_sha256") or ""),
+        ]
+        pins: set[str] = set()
+        for raw in candidates:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            if text.lower().startswith("sha256:"):
+                text = text[7:]
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", text):
+                raise PerfFailure(
+                    "SafeLine compose SHA-256 pin must be 64 hex characters"
+                )
+            pins.add(text.lower())
+        if len(pins) > 1:
+            raise PerfFailure(
+                "conflicting SafeLine compose SHA-256 pins were provided"
+            )
+        return next(iter(pins)) if pins else None
+
+    def _compose_trusted(self, options: ResolveOptions) -> bool:
+        if bool(getattr(options, "trust_compose", False)):
+            return True
+        return env_value(
+            options, "WAF_BENCH_SAFELINE_TRUST_COMPOSE"
+        ).lower() in {"1", "true", "yes", "on"}
+
+    def _complete_policy_variables(
+        self,
+        values: Mapping[str, Any],
+        *,
+        safeline_dir: Path,
+        options: ResolveOptions | None = None,
+    ) -> dict[str, str]:
+        result = {name: "" for name in SAFELINE_COMPOSE_VARIABLES}
+        for name, value in values.items():
+            if name not in result:
+                continue
+            if name in _SAFELINE_SECRET_VARIABLES:
+                result[name] = _POLICY_REDACTED
+            else:
+                result[name] = str(value or "")
+        result["SAFELINE_DIR"] = str(safeline_dir)
+        if options is not None:
+            if not result["MGT_PORT"]:
+                result["MGT_PORT"] = str(
+                    options.extra.get("mgt_port")
+                    or env_value(options, "WAF_BENCH_SAFELINE_MGT_PORT")
+                    or 9443
+                )
+            if not result["SUBNET_PREFIX"]:
+                result["SUBNET_PREFIX"] = (
+                    env_value(options, "WAF_BENCH_SAFELINE_SUBNET_PREFIX")
+                    or "172.22.222"
+                )
+        if not result["MGT_PORT"]:
+            result["MGT_PORT"] = "9443"
+        if not result["SUBNET_PREFIX"]:
+            result["SUBNET_PREFIX"] = "172.22.222"
+        for name in _SAFELINE_SECRET_VARIABLES:
+            result[name] = _POLICY_REDACTED
+        return result
+
+    def _policy_variables(
+        self,
+        options: ResolveOptions,
+        manifest: dict[str, Any],
+        *,
+        safeline_dir: Path,
+    ) -> dict[str, str]:
+        variables, _ = self._variables(options, manifest)
+        return self._complete_policy_variables(
+            variables,
+            safeline_dir=safeline_dir,
+            options=options,
+        )
+
+    def _scoped_secret_values(
+        self,
+        values: Mapping[str, Any],
+    ) -> list[str]:
+        return [
+            str(values[name])
+            for name in _SAFELINE_SECRET_VARIABLES
+            if name in values and len(str(values[name])) >= 6
+        ]
 
     def _load_compose(
         self,
@@ -427,11 +1666,36 @@ class SafeLineAdapter(BaseAdapter):
             else env_value(options, "WAF_BENCH_SAFELINE_COMPOSE")
         )
         resolved_at = utc_now()
+        expected_sha256 = self._expected_compose_sha256(options, manifest)
+        trusted = self._compose_trusted(options)
+        if expected_sha256 is None and not trusted:
+            raise PerfFailure(
+                "SafeLine compose is not pinned; provide --compose-sha256 or "
+                "WAF_BENCH_SAFELINE_COMPOSE_SHA256 to verify integrity, or "
+                "explicitly trust the unpinned source with --trust-compose or "
+                "WAF_BENCH_SAFELINE_TRUST_COMPOSE=1"
+            )
+        integrity = {
+            "mode": "pinned-sha256" if expected_sha256 else "explicit-trust",
+            "verified": bool(expected_sha256),
+            "expected_sha256": expected_sha256,
+        }
+
+        def verify(data: bytes) -> str:
+            digest = sha256_bytes(data)
+            if expected_sha256 is not None and digest.lower() != expected_sha256:
+                raise PerfFailure(
+                    "SafeLine compose SHA-256 mismatch: "
+                    f"expected {expected_sha256}, got {digest}"
+                )
+            return digest
+
         if local_raw:
             path = Path(local_raw).expanduser().resolve()
             if not path.is_file():
                 raise PerfFailure(f"SafeLine compose file not found: {path}")
             data = path.read_bytes()
+            digest = verify(data)
             override = (
                 "flag:--compose-path"
                 if options.compose_path is not None
@@ -445,8 +1709,9 @@ class SafeLineAdapter(BaseAdapter):
                     latest=False,
                     resolved_at=resolved_at,
                 ),
-                "sha256": sha256_bytes(data),
+                "sha256": digest,
                 "size_bytes": len(data),
+                "integrity": integrity,
             }
             return data, source, None
 
@@ -463,6 +1728,20 @@ class SafeLineAdapter(BaseAdapter):
                 or "https://waf-ce.chaitin.cn/release/latest/compose.yaml"
             )
             override = None
+        parsed_url = http_utils.validate_https_url(url)
+        host = (parsed_url.hostname or "").strip().lower().rstrip(".")
+        official_source = override is None
+        if official_source and host != _OFFICIAL_COMPOSE_HOST and not host.endswith(
+            tuple("." + suffix for suffix in _OFFICIAL_COMPOSE_SUFFIXES)
+        ):
+            raise PerfFailure(
+                "official SafeLine compose URL must use an official host"
+            )
+        display_url = http_utils.redact_url(url)
+        redirect_hosts = frozenset({host})
+        redirect_suffixes = (
+            _OFFICIAL_COMPOSE_SUFFIXES if official_source else ()
+        )
 
         cache_dir = self.cache_dir(options)
         cache_file = cache_dir / "compose.yaml"
@@ -473,40 +1752,67 @@ class SafeLineAdapter(BaseAdapter):
                     f"{cache_file}"
                 )
             data = cache_file.read_bytes()
+            digest = verify(data)
+            meta = read_json_safe(cache_file.with_name("compose.meta.json"))
+            if isinstance(meta, dict):
+                recorded = str(meta.get("sha256") or "").lower()
+                if recorded and recorded != digest.lower():
+                    raise PerfFailure(
+                        "cached SafeLine compose does not match its recorded SHA-256"
+                    )
             source = {
                 **source_record(
                     "cached-compose",
-                    url,
-                    url=url,
+                    display_url,
+                    url=display_url,
                     override=override,
                     latest=True,
                     resolved_at=resolved_at,
                 ),
-                "sha256": sha256_bytes(data),
+                "sha256": digest,
                 "size_bytes": len(data),
+                "integrity": integrity,
             }
-            return data, source, url
+            return data, source, display_url
 
-        fetched = http_utils.fetch_bytes(url, timeout=60.0, max_bytes=4 * 1024 * 1024)
+        fetched = http_utils.fetch_bytes(
+            url,
+            timeout=60.0,
+            max_bytes=4 * 1024 * 1024,
+            allowed_hosts=redirect_hosts,
+            allowed_suffixes=redirect_suffixes,
+        )
+        digest = verify(fetched.data)
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         temp = cache_file.with_name(f".compose.{os.getpid()}.tmp")
         temp.write_bytes(fetched.data)
         os.replace(temp, cache_file)
+        write_json_atomic(
+            cache_file.with_name("compose.meta.json"),
+            {
+                "url": display_url,
+                "sha256": digest,
+                "size_bytes": len(fetched.data),
+                "fetched_at": resolved_at,
+            },
+            mode=0o600,
+        )
         source = {
             **source_record(
                 "official-compose",
-                url,
-                url=url,
+                display_url,
+                url=display_url,
                 override=override,
                 latest=True,
                 resolved_at=resolved_at,
             ),
-            "sha256": sha256_bytes(fetched.data),
+            "sha256": digest,
             "size_bytes": len(fetched.data),
             "etag": fetched.etag,
             "last_modified": fetched.last_modified,
+            "integrity": integrity,
         }
-        return fetched.data, source, url
+        return fetched.data, source, display_url
 
     def _variables(
         self,
@@ -570,11 +1876,6 @@ class SafeLineAdapter(BaseAdapter):
                 "",
             ),
         }
-        # Include any environment variables referenced by custom compose
-        # overrides without silently inventing values.
-        for key, value in options.env.items():
-            if key not in variables and isinstance(value, str):
-                variables[key] = value
         return variables, [item for item in overrides if item]
 
     def _probe_mgt(
@@ -625,18 +1926,34 @@ class SafeLineAdapter(BaseAdapter):
             compose_text = compose_bytes.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise PerfFailure("SafeLine compose file is not valid UTF-8") from exc
-        raw_images = extract_compose_images(compose_text)
-        if not raw_images:
-            raise PerfFailure("no image entries found in SafeLine compose file")
         variables, overrides = self._variables(options, manifest)
+        runtime_dir = self.runtime_dir(options)
+        safeline_dir = runtime_dir / "safeline"
+        policy_variables = self._complete_policy_variables(
+            variables,
+            safeline_dir=safeline_dir,
+            options=options,
+        )
+        inspection = validate_compose_policy(
+            compose_text,
+            policy_variables,
+            safeline_dir=safeline_dir,
+            compose_dir=runtime_dir,
+        )
         expanded: list[str] = []
-        for raw in raw_images:
-            ref = expand_compose_variables(raw, variables).strip()
+        for raw in inspection["images"]:
+            ref = str(raw).strip()
             if ref and ref not in expanded:
                 expanded.append(ref)
+        if not expanded:
+            raise PerfFailure("no image entries found in SafeLine compose file")
         if options.image.strip():
             # A direct --image override replaces the primary SafeLine
             # management image while the remaining components stay resolved.
+            override_ref = docker_utils.validate_image_reference(
+                options.image,
+                label="--image override",
+            )
             primary_index = next(
                 (
                     index
@@ -645,7 +1962,7 @@ class SafeLineAdapter(BaseAdapter):
                 ),
                 0,
             )
-            expanded[primary_index] = options.image.strip()
+            expanded[primary_index] = override_ref
             overrides.append("flag:--image")
         if overrides:
             compose_source["override"] = overrides[0] if len(overrides) == 1 else overrides
@@ -823,50 +2140,38 @@ class SafeLineAdapter(BaseAdapter):
                     compose_bytes = cache_file.read_bytes()
         if compose_bytes is None:
             raise PerfFailure("SafeLine compose bytes are unavailable for prepare")
-        safeline_dir = runtime_dir / "safeline"
-        resources = safeline_dir / "resources"
-        for name in (
-            "run",
-            "sock",
-            "mgt",
-            "detector",
-            "nginx",
-            "chaos",
-            "cache",
-            "luigi",
+        try:
+            compose_text = compose_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise PerfFailure("SafeLine compose file is not valid UTF-8") from exc
+        manifest = self.manifest()
+        resolution_source = (
+            resolution.get("source")
+            if isinstance(resolution.get("source"), dict)
+            else {}
+        )
+        expected_sha256 = self._expected_compose_sha256(options, manifest)
+        compose_digest = sha256_bytes(compose_bytes)
+        if expected_sha256 is not None and compose_digest.lower() != expected_sha256:
+            raise PerfFailure(
+                "SafeLine compose SHA-256 mismatch: "
+                f"expected {expected_sha256}, got {compose_digest}"
+            )
+        recorded_sha = str(resolution_source.get("sha256") or "").lower()
+        if recorded_sha and compose_digest.lower() != recorded_sha:
+            raise PerfFailure("SafeLine compose changed after resolution")
+        recorded_integrity = resolution_source.get("integrity")
+        if (
+            not recorded_sha
+            and not isinstance(recorded_integrity, dict)
+            and expected_sha256 is None
+            and not self._compose_trusted(options)
         ):
-            (resources / name).mkdir(parents=True, exist_ok=True)
-        (resources / "postgres" / "data").mkdir(parents=True, exist_ok=True)
-        for name in ("nginx", "detector"):
-            (safeline_dir / "logs" / name).mkdir(parents=True, exist_ok=True)
-        for name in ("run", "mgt", "postgres"):
-            try:
-                os.chmod(resources / name, 0o700)
-            except OSError:
-                pass
-        workers_raw = options.extra.get("nginx_workers")
-        if workers_raw is not None:
-            workers = int(workers_raw)
-            tengine_ref = next(
-                (
-                    str(item.get("ref") or "")
-                    for item in resolution.get("images") or []
-                    if item.get("role") == "tengine"
-                ),
-                "",
+            raise PerfFailure(
+                "SafeLine compose integrity is unavailable; re-run resolve "
+                "with a SHA-256 pin or explicit trust"
             )
-            if not tengine_ref:
-                raise PerfFailure(
-                    "SafeLine resolution is missing the tengine image reference"
-                )
-            stage_tengine_nginx_config(
-                tengine_ref,
-                resources / "nginx",
-                workers,
-            )
-        compose_path = runtime_dir / "compose.yaml"
-        compose_path.write_bytes(compose_bytes)
-        os.chmod(compose_path, 0o600)
+        safeline_dir = runtime_dir / "safeline"
 
         primary = resolution.get("image") or {}
         primary_ref = str(primary.get("ref") or "")
@@ -913,6 +2218,61 @@ class SafeLineAdapter(BaseAdapter):
             "MGT_LICENSE_INTEGRITY_KEY": secrets.token_hex(16),
             "DETECTOR_AES_KEY": _random_secret(16),
         }
+        policy_variables = self._complete_policy_variables(
+            env_values,
+            safeline_dir=safeline_dir,
+        )
+        validate_compose_policy(
+            compose_text,
+            policy_variables,
+            safeline_dir=safeline_dir,
+            compose_dir=runtime_dir,
+        )
+
+        resources = safeline_dir / "resources"
+        for name in (
+            "run",
+            "sock",
+            "mgt",
+            "detector",
+            "nginx",
+            "chaos",
+            "cache",
+            "luigi",
+        ):
+            (resources / name).mkdir(parents=True, exist_ok=True)
+        (resources / "postgres" / "data").mkdir(parents=True, exist_ok=True)
+        for name in ("nginx", "detector"):
+            (safeline_dir / "logs" / name).mkdir(parents=True, exist_ok=True)
+        for name in ("run", "mgt", "postgres"):
+            try:
+                os.chmod(resources / name, 0o700)
+            except OSError:
+                pass
+        workers_raw = options.extra.get("nginx_workers")
+        if workers_raw is not None:
+            workers = int(workers_raw)
+            tengine_ref = next(
+                (
+                    str(item.get("ref") or "")
+                    for item in resolution.get("images") or []
+                    if item.get("role") == "tengine"
+                ),
+                "",
+            )
+            if not tengine_ref:
+                raise PerfFailure(
+                    "SafeLine resolution is missing the tengine image reference"
+                )
+            stage_tengine_nginx_config(
+                tengine_ref,
+                resources / "nginx",
+                workers,
+            )
+        compose_path = runtime_dir / "compose.yaml"
+        compose_path.write_bytes(compose_bytes)
+        os.chmod(compose_path, 0o600)
+
         env_path = runtime_dir / ".env"
         lines = [f"{key}={value}" for key, value in env_values.items()]
         env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -924,6 +2284,7 @@ class SafeLineAdapter(BaseAdapter):
                 "env_file": str(env_path),
                 "safeline_dir": str(safeline_dir),
                 "mgt_port": int(env_values["MGT_PORT"]),
+                "compose_sha256": compose_digest,
             },
             mode=0o600,
         )
@@ -932,6 +2293,7 @@ class SafeLineAdapter(BaseAdapter):
             "env_path": str(env_path),
             "safeline_dir": str(safeline_dir),
             "mgt_port": int(env_values["MGT_PORT"]),
+            "compose_sha256": compose_digest,
         }
         return state
 
@@ -961,6 +2323,80 @@ class SafeLineAdapter(BaseAdapter):
                 "SafeLine compose/env files are missing; run prepare first"
             )
         compose_path, env_path = paths
+        if not compose_path.is_file() or not env_path.is_file():
+            raise PerfFailure(
+                "SafeLine compose/env files are missing; run prepare first"
+            )
+        try:
+            compose_bytes = compose_path.read_bytes()
+            compose_text = compose_bytes.decode("utf-8")
+            env_text = env_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise PerfFailure(
+                f"failed to read prepared SafeLine compose/env files: {exc}"
+            ) from exc
+        artifacts = state.get("artifacts") or {}
+        resolution = (
+            state.get("resolution")
+            if isinstance(state.get("resolution"), dict)
+            else {}
+        )
+        resolution_source = (
+            resolution.get("source")
+            if isinstance(resolution.get("source"), dict)
+            else {}
+        )
+        expected_sha = str(
+            artifacts.get("compose_sha256")
+            or resolution_source.get("sha256")
+            or ""
+        ).lower()
+        compose_digest = sha256_bytes(compose_bytes)
+        if not expected_sha:
+            raise PerfFailure(
+                "SafeLine compose integrity is unavailable; run prepare again"
+            )
+        if compose_digest.lower() != expected_sha:
+            raise PerfFailure(
+                "prepared SafeLine compose changed on disk; run prepare again"
+            )
+        expected_pin = self._expected_compose_sha256(options, self.manifest())
+        if expected_pin is not None and compose_digest.lower() != expected_pin:
+            raise PerfFailure(
+                "SafeLine compose SHA-256 mismatch: "
+                f"expected {expected_pin}, got {compose_digest}"
+            )
+        integrity = resolution_source.get("integrity")
+        if expected_pin is None and not (
+            isinstance(integrity, dict)
+            and integrity.get("mode") in {"pinned-sha256", "explicit-trust"}
+        ):
+            raise PerfFailure(
+                "SafeLine compose trust is not recorded; run prepare with "
+                "--compose-sha256 or --trust-compose"
+            )
+        env_map = _parse_env_file(env_text)
+        safeline_dir = Path(
+            str(
+                artifacts.get("safeline_dir")
+                or env_map.get("SAFELINE_DIR")
+                or (compose_path.parent / "safeline")
+            )
+        )
+        if env_map.get("SAFELINE_DIR") and Path(env_map["SAFELINE_DIR"]) != safeline_dir:
+            raise PerfFailure(
+                "SafeLine env SAFELINE_DIR does not match prepared state"
+            )
+        policy_variables = self._complete_policy_variables(
+            env_map,
+            safeline_dir=safeline_dir,
+        )
+        validate_compose_policy(
+            compose_text,
+            policy_variables,
+            safeline_dir=safeline_dir,
+            compose_dir=compose_path.parent,
+        )
         result = docker_utils.run_docker(
             [
                 "compose",
@@ -975,6 +2411,10 @@ class SafeLineAdapter(BaseAdapter):
         )
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip()[-600:]
+            detail = _scrub_secret_values(
+                detail,
+                self._scoped_secret_values(env_map),
+            )
             raise PerfFailure(
                 "SafeLine docker compose up failed"
                 + (f": {detail}" if detail else "")

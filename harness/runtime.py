@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import json
@@ -9,6 +10,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,10 @@ _DURATION_UNITS = {
 }
 _DURATION_TOKEN = re.compile(r"([0-9]+(?:\.[0-9]+)?)(ns|us|µs|μs|ms|s|m|h)")
 _PLAIN_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_SAFE_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_SAFE_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_SAFE_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_DIAGNOSTIC_READ_LIMIT = 4 * 1024 * 1024
 
 
 def run_logged(
@@ -317,14 +323,225 @@ def wait_pids_gone(pids: list[int], *, timeout: float = 10.0) -> bool:
     return not any(pid_alive(pid) for pid in pids)
 
 
+def _ensure_private_dir(path: Path, mode: int = 0o700) -> Path:
+    """Create or verify a real directory owned by the host harness."""
+
+    path = Path(path)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PerfFailure(
+            f"failed to create private directory {path.name}: {exc}"
+        ) from exc
+    try:
+        fd = os.open(
+            path,
+            os.O_RDONLY | os.O_DIRECTORY | _SAFE_NOFOLLOW | _SAFE_CLOEXEC,
+        )
+    except OSError as exc:
+        raise PerfFailure(
+            f"refusing symlink or non-directory private path: {path.name}"
+        ) from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode):
+            raise PerfFailure(
+                f"refusing non-directory private path: {path.name}"
+            )
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+    return path
+
+
+def prepare_host_log_dir(path: Path) -> Path:
+    """Create a host-only diagnostics directory that is never container-mounted."""
+
+    return _ensure_private_dir(path, 0o700)
+
+
+def _open_regular_for_read(path: Path) -> tuple[int, int]:
+    path = Path(path)
+    flags = os.O_RDONLY | _SAFE_NOFOLLOW | _SAFE_CLOEXEC | _SAFE_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise PerfFailure(f"refusing to read symlink: {path.name}") from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise PerfFailure(f"refusing to read non-regular file: {path.name}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, info.st_size
+
+
+def read_regular_file_bytes(
+    path: Path,
+    *,
+    max_bytes: int = 64 * 1024 * 1024,
+    tail: bool = False,
+) -> bytes:
+    """Read a regular file without following symlinks."""
+
+    fd, size = _open_regular_for_read(path)
+    try:
+        if tail and size > max_bytes:
+            os.lseek(fd, size - max_bytes, os.SEEK_SET)
+        limit = max_bytes if tail else max_bytes + 1
+        data = bytearray()
+        while len(data) < limit:
+            chunk = os.read(fd, min(1024 * 1024, limit - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if not tail and len(data) > max_bytes:
+            raise PerfFailure(
+                f"file exceeds the {max_bytes}-byte read limit: {Path(path).name}"
+            )
+        return bytes(data)
+    finally:
+        os.close(fd)
+
+
+def read_regular_file_text_tail(
+    path: Path,
+    *,
+    max_bytes: int = _DIAGNOSTIC_READ_LIMIT,
+) -> str:
+    return read_regular_file_bytes(path, max_bytes=max_bytes, tail=True).decode(
+        "utf-8", errors="replace"
+    )
+
+
+def regular_file_exists(path: Path | None) -> bool:
+    if path is None:
+        return False
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode)
+
+
+def safe_write_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
+    """Atomically write bytes without following a pre-existing symlink."""
+
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=path.parent,
+        )
+    except OSError as exc:
+        raise PerfFailure(f"failed to create temporary file for {path.name}: {exc}") from exc
+    temp_path = Path(temp_name)
+    try:
+        os.fchmod(fd, mode)
+        handle = os.fdopen(fd, "wb")
+        fd = -1
+        with handle:
+            handle.write(data)
+        os.replace(temp_path, path)
+        temp_path = None
+    except OSError as exc:
+        raise PerfFailure(f"failed to write {path.name}: {exc}") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def safe_write_text(
+    path: Path,
+    text: str,
+    *,
+    mode: int = 0o600,
+    errors: str = "strict",
+) -> None:
+    safe_write_bytes(path, text.encode("utf-8", errors=errors), mode=mode)
+
+
+def safe_copy_file(
+    source: Path,
+    destination: Path,
+    *,
+    mode: int = 0o644,
+    max_bytes: int = 512 * 1024 * 1024,
+) -> None:
+    """Copy a regular source file to an atomically replaced destination."""
+
+    source = Path(source)
+    destination = Path(destination)
+    src_fd, size = _open_regular_for_read(source)
+    dst_fd = -1
+    temp_path: Path | None = None
+    try:
+        if size > max_bytes:
+            raise PerfFailure(
+                f"file exceeds the {max_bytes}-byte copy limit: {source.name}"
+            )
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            dst_fd, temp_name = tempfile.mkstemp(
+                prefix=f".{destination.name}.",
+                suffix=".tmp",
+                dir=destination.parent,
+            )
+        except OSError as exc:
+            raise PerfFailure(
+                f"failed to create temporary file for {destination.name}: {exc}"
+            ) from exc
+        temp_path = Path(temp_name)
+        os.fchmod(dst_fd, mode)
+        remaining = size
+        while remaining > 0:
+            chunk = os.read(src_fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            os.write(dst_fd, chunk)
+            remaining -= len(chunk)
+        os.close(dst_fd)
+        dst_fd = -1
+        os.replace(temp_path, destination)
+        temp_path = None
+    except OSError as exc:
+        raise PerfFailure(f"failed to copy {source.name}: {exc}") from exc
+    finally:
+        os.close(src_fd)
+        if dst_fd >= 0:
+            os.close(dst_fd)
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def dump_file(label: str, path: Path | None, lines: int = 80) -> bool:
     if path is None:
         return False
     path = Path(path)
-    if not path.is_file():
+    try:
+        text = read_regular_file_text_tail(path)
+    except FileNotFoundError:
         return False
-    selected = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    selected = selected[-lines:]
+    except (PerfFailure, OSError) as exc:
+        print(
+            f"--- {label} ({path}) skipped: {exc} ---",
+            file=sys.stderr,
+        )
+        return False
+    selected = text.splitlines()[-lines:]
     print(f"--- {label} ({path}) ---", file=sys.stderr)
     if selected:
         print("\n".join(selected), file=sys.stderr)
@@ -360,16 +577,27 @@ def dump_diagnostics(
     *,
     extra_files: tuple[tuple[str, Path, int], ...] = (),
 ) -> None:
+    if nginx is not None:
+        error_log = getattr(
+            nginx, "error_log", tmp / "nginx-run" / "error.log"
+        )
+        logs_dir = Path(getattr(nginx, "logs_dir", tmp / "nginx-run-logs"))
+        container_log_path = logs_dir / "container.log"
+    else:
+        error_log = tmp / "nginx-run" / "error.log"
+        container_log_path = tmp / "nginx-run-logs" / "container.log"
     files = [
         ("Pack build stderr", tmp / "pack-build.err", 80),
         ("NGINX config test error log", tmp / "nginx-test-run" / "error.log", 80),
-        ("NGINX error log", tmp / "nginx-run" / "error.log", 120),
-        ("NGINX container log", tmp / "nginx-run" / "container.log", 80),
+        ("NGINX error log", error_log, 120),
+        ("NGINX container log", container_log_path, 80),
         ("upstream stderr", tmp / "upstream.err", 80),
         *extra_files,
     ]
     container_log = nginx.logs(120) if nginx is not None else ""
-    if not container_log and not any(path.is_file() for _, path, _ in files):
+    if not container_log and not any(
+        regular_file_exists(path) for _, path, _ in files
+    ):
         return
     print("--- diagnostics ---", file=sys.stderr)
     for label, path, lines in files:
@@ -462,12 +690,9 @@ class BackgroundProcess:
 
 
 def prepare_runtime_dir(path: Path) -> Path:
-    path.mkdir(parents=True, exist_ok=True)
-    os.chmod(path, 0o777)
+    _ensure_private_dir(path, 0o700)
     for name in RUNTIME_DIR_NAMES:
-        directory = path / name
-        directory.mkdir(parents=True, exist_ok=True)
-        os.chmod(directory, 0o777)
+        _ensure_private_dir(Path(path) / name, 0o700)
     return path
 
 
@@ -599,6 +824,9 @@ class NginxContainer:
         self.conf_name = conf_name
         self.ready_url = ready_url
         self.runtime_dir = prepare_runtime_dir(runtime_dir)
+        self.logs_dir = prepare_host_log_dir(
+            Path(runtime_dir).parent / f"{Path(runtime_dir).name}-logs"
+        )
         self.prefix = prefix
         self.name = (
             f"{name_prefix}-{os.getpid()}-{int(time.time() * 1000) % 100000}"
@@ -668,14 +896,20 @@ class NginxContainer:
         except Exception:
             container_log = self.logs(120)
             if container_log:
-                (self.runtime_dir / "container.log").write_text(
-                    container_log,
-                    encoding="utf-8",
-                    errors="replace",
-                )
+                try:
+                    self.write_container_log(container_log)
+                except (OSError, PerfFailure):
+                    pass
             self.stop()
             raise
         return self
+
+    def write_container_log(self, text: str) -> Path:
+        """Persist container logs in the host-only diagnostics directory."""
+
+        path = self.logs_dir / "container.log"
+        safe_write_text(path, text, mode=0o600, errors="replace")
+        return path
 
     def __exit__(self, *_exc: Any) -> None:
         self.stop()

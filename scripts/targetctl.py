@@ -51,6 +51,19 @@ def _add_target_options(
         "--compose-path", default="", help="SafeLine local compose file override"
     )
     parser.add_argument(
+        "--compose-sha256",
+        default="",
+        help="SafeLine compose SHA-256 pin for integrity verification",
+    )
+    parser.add_argument(
+        "--trust-compose",
+        action="store_true",
+        help=(
+            "explicitly trust an unpinned SafeLine compose source; security "
+            "policy validation still runs"
+        ),
+    )
+    parser.add_argument(
         "--cloudwaf-url", default="", help="aaWAF program package URL override"
     )
     parser.add_argument(
@@ -139,6 +152,8 @@ def _options_from_args(args: argparse.Namespace) -> ResolveOptions:
         compose_path=(
             Path(args.compose_path) if getattr(args, "compose_path", "") else None
         ),
+        compose_sha256=getattr(args, "compose_sha256", ""),
+        trust_compose=bool(getattr(args, "trust_compose", False)),
         urls=urls,
         local_packages=local_packages,
         rules_path=Path(args.rules) if getattr(args, "rules", "") else None,

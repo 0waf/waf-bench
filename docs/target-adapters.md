@@ -63,14 +63,38 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
 - Manifest: `targets/safeline/target.json`
 - Adapter: `harness/adapters/safeline.py`
 - Official source: `https://waf-ce.chaitin.cn/release/latest/compose.yaml`
-  fetched at runtime (never copied into this repository).
+  fetched at runtime over HTTPS (never copied into this repository). Downloads
+  reject non-HTTPS schemes, embedded credentials, and redirects outside the
+  official host/suffix policy (for the default source) or the override host.
+- Integrity and trust: `resolve`, `prepare`, and `start` require either a
+  SHA-256 pin (`--compose-sha256` / `WAF_BENCH_SAFELINE_COMPOSE_SHA256`) or an
+  explicit unpinned opt-in (`--trust-compose` /
+  `WAF_BENCH_SAFELINE_TRUST_COMPOSE=1`). A pin mismatch fails before image
+  resolution or Compose execution. Cached compose files are checked against
+  their recorded metadata hash and the active pin when present.
 - Defaults: `IMAGE_PREFIX=chaitin`, `IMAGE_TAG=latest`, official Postgres
   component image from the manifest. Every image reference in the compose file
-  is expanded and resolved.
+  is expanded from the explicit SafeLine variable whitelist and resolved.
+  Unknown `${...}` references (including host variables) fail immediately, and
+  host environment variables are never copied into the expansion table.
+- Compose policy: before resolution and again before `start`, the adapter
+  parses the compose file and rejects `privileged`, disallowed `cap_add`
+  values (only `NET_BIND_SERVICE` is permitted), `devices`, host bind mounts
+  outside `SAFELINE_DIR`, Docker socket/sensitive host mounts, host
+  namespace/cgroup settings (`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`),
+  `network_mode: container:*`, custom `runtime`, `build`, `extends`,
+  `include`, `env_file`, `configs`/`secrets`, `seccomp`/AppArmor
+  `unconfined`, and equivalent escape configurations. `/etc/localtime` and
+  `/etc/timezone` are allowed only as read-only mounts. The prepared compose
+  hash is re-verified before `docker compose up`.
 - Overrides: `WAF_BENCH_SAFELINE_COMPOSE_URL`,
   `WAF_BENCH_SAFELINE_COMPOSE` (local file),
   `WAF_BENCH_SAFELINE_IMAGE_PREFIX`, `WAF_BENCH_SAFELINE_IMAGE_TAG`,
-  `WAF_BENCH_SAFELINE_POSTGRES_IMAGE`, plus matching CLI flags.
+  `WAF_BENCH_SAFELINE_POSTGRES_IMAGE`, `WAF_BENCH_SAFELINE_COMPOSE_SHA256`,
+  `WAF_BENCH_SAFELINE_TRUST_COMPOSE`, plus matching CLI flags.
+- Redaction: URL userinfo/query values and credential-like or invalid image
+  references are redacted from errors, logs, resolution evidence, and
+  generated reports.
 - Version evidence: `/app/version` and `/app/build-metadata.json` inside the
   `safeline-mgt` image; each component image records its own image ID, repo
   digest, version, role, and architecture.
@@ -78,7 +102,9 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
   version are recorded, not redistributed.
 - Start: downloads compose to an external runtime directory, creates data/log
   directories, generates a 0600 env file with ephemeral secrets, and runs
-  `docker compose -f ... --env-file ... up -d`.
+  `docker compose -f ... --env-file ... up -d` with a minimal environment that
+  excludes host secrets after re-validating the prepared compose hash and
+  security policy.
 - Stop/cleanup: `docker compose down --remove-orphans`; cleanup also removes
   the adapter-owned runtime directory. Shared images/cache remain.
 - Host requirements: Linux amd64, Docker Engine + Compose v2, host network for
@@ -167,7 +193,7 @@ cache only), `--no-pull`, `--use-cache`, `--cache-dir`, `--state-dir`, and
 | Target | Image/package override | URL/local source override | Cache/state |
 | --- | --- | --- | --- |
 | 0waf | `WAF_BENCH_0WAF_IMAGE` | `WAF_BENCH_RULES`, `WAF_BENCH_RULES_SOURCE` | `WAF_BENCH_0WAF_CACHE_DIR`, `--state-dir` |
-| SafeLine | `WAF_BENCH_SAFELINE_IMAGE_PREFIX`, `..._IMAGE_TAG`, `..._POSTGRES_IMAGE` | `WAF_BENCH_SAFELINE_COMPOSE_URL`, `..._COMPOSE` | `WAF_BENCH_SAFELINE_CACHE_DIR`, `--state-dir` |
+| SafeLine | `WAF_BENCH_SAFELINE_IMAGE_PREFIX`, `..._IMAGE_TAG`, `..._POSTGRES_IMAGE` | `WAF_BENCH_SAFELINE_COMPOSE_URL`, `..._COMPOSE`, `..._COMPOSE_SHA256`, `..._TRUST_COMPOSE` | `WAF_BENCH_SAFELINE_CACHE_DIR`, `--state-dir` |
 | aaWAF | `WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE`, `..._IMAGES_PACKAGE` | `WAF_BENCH_AAWAF_CLOUDWAF_URL`, `..._IMAGES_URL` | `WAF_BENCH_AAWAF_CACHE_DIR`, `--state-dir` |
 | ModSecurity | `WAF_BENCH_MODSECURITY_IMAGE` | — | `WAF_BENCH_MODSECURITY_CACHE_DIR`, `--state-dir` |
 

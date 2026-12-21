@@ -823,6 +823,35 @@ class ReportBundleTests(unittest.TestCase):
             result = validate_report_path(output)
             self.assertTrue(any("report.md" in error for error in result.errors))
 
+    def test_report_redacts_url_credentials_and_query_secrets(self) -> None:
+        raw = make_raw_summary()
+        secret = "REPORT_URL_SECRET_123456"
+        for target in raw["targets"]:
+            if target["name"] == "safeline":
+                target["source"]["url"] = (
+                    f"https://user:{secret}@example.org/compose.yaml"
+                    f"?token={secret}"
+                )
+                target["source"]["reference"] = target["source"]["url"]
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "report"
+            written = write_report_bundle(raw, output)
+            self.assertTrue(written["complete"])
+            for name in ("summary.json", "report.md", "site-entry.json"):
+                text = (output / name).read_text(encoding="utf-8")
+                self.assertNotIn(secret, text, name)
+            summary = json.loads(
+                (output / "summary.json").read_text(encoding="utf-8")
+            )
+            safeline = next(
+                item for item in summary["targets"] if item["name"] == "safeline"
+            )
+            self.assertEqual(
+                safeline["source"]["url"],
+                "https://***@example.org/compose.yaml?[redacted]",
+            )
+            self.assertEqual(validate_report_path(output).errors, [])
+
     def test_partial_generation_never_writes_or_keeps_site_entry(self) -> None:
         raw = make_raw_summary()
         with tempfile.TemporaryDirectory() as tmp:

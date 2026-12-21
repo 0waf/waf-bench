@@ -59,8 +59,8 @@ disk. Defaults refresh latest artifacts; overrides support fixed/offline review.
 python3 scripts/targetctl.py resolve 0waf \
   --rules /path/to/rules.json --rules-source local-rules
 
-# SafeLine: fetch official compose and resolve every component image
-python3 scripts/targetctl.py resolve safeline
+# SafeLine: fetch official compose explicitly trusted as unpinned, resolve images
+python3 scripts/targetctl.py resolve safeline --trust-compose
 
 # aaWAF: download latest official packages into ignored cache, inspect .ver/images
 python3 scripts/targetctl.py resolve baota-aawaf
@@ -77,6 +77,7 @@ python3 scripts/targetctl.py resolve 0waf \
 
 python3 scripts/targetctl.py resolve safeline \
   --compose-path /path/to/local-compose.yaml \
+  --compose-sha256 <64-hex-sha256> \
   --image-prefix local-mirror --image-tag <exact-tag> --offline
 
 python3 scripts/targetctl.py resolve baota-aawaf \
@@ -86,6 +87,14 @@ python3 scripts/targetctl.py resolve baota-aawaf \
 python3 scripts/targetctl.py resolve nginx-modsecurity \
   --image owasp/modsecurity-crs:<pinned-tag> --offline
 ```
+
+SafeLine Compose inputs require an explicit trust or integrity decision:
+provide `--compose-sha256` / `WAF_BENCH_SAFELINE_COMPOSE_SHA256` to verify a
+pinned digest, or pass `--trust-compose` /
+`WAF_BENCH_SAFELINE_TRUST_COMPOSE=1` to accept an unpinned official, cached,
+or local/override source. Security-policy validation always runs and rejects
+privileged containers, dangerous capabilities, devices, and host mounts
+outside `SAFELINE_DIR`.
 
 ## Lifecycle smoke commands
 
@@ -132,8 +141,12 @@ python3 scripts/bench-four-targets.py \
   --rules /path/outside/repo/rules.json \
   --rules-source "official rules catalog" \
   --0waf-image 0waf/0waf:v0.1.0 \
+  --safeline-trust-compose \
   --output-dir reports/<run-id>
 ```
+
+Use `--safeline-compose-sha256 <64-hex-sha256>` instead of
+`--safeline-trust-compose` when verifying a pinned SafeLine compose digest.
 
 The suite resolves SafeLine CE, ModSecurity, and aaWAF from their official
 latest sources online (or uses the same environment overrides as
@@ -169,6 +182,10 @@ Useful options:
   omits the `synthetic` section.
 - `--use-cache` reuses cached SafeLine compose / aaWAF packages without
   refreshing; do not use it for a latest-version audit.
+- `--safeline-compose-sha256` pins the SafeLine compose digest, or
+  `--safeline-trust-compose` explicitly accepts the unpinned official compose
+  (sets `WAF_BENCH_SAFELINE_TRUST_COMPOSE=1`); the same security-policy
+  validation runs either way.
 - `--raw-dir DIR` keeps raw replay and synthetic JSON files outside the
   repository (or under `.data/`) for review (`<target>.json` and
   `<target>-synthetic.json`).

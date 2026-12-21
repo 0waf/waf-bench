@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -52,6 +53,7 @@ from harness.adapters.safeline import (
     set_client_body_buffer_size_config,
     set_client_header_buffers_config,
     set_worker_processes_config,
+    validate_compose_policy,
 )
 from harness.adapters.zero_waf import ZeroWafAdapter
 from harness.errors import PerfFailure, PerfSkip, UsageError
@@ -566,9 +568,13 @@ services:
                 "${UNKNOWN_REQUIRED:?must be set}", variables
             )
         self.assertEqual(
-            expand_compose_variables("${OPTIONAL:-fallback}", variables),
+            expand_compose_variables("${REGION:-fallback}", variables),
             "fallback",
         )
+        with self.assertRaises(PerfFailure):
+            expand_compose_variables(
+                "${UNKNOWN_OPTIONAL:-fallback}", variables
+            )
 
     def test_resolve_records_all_images_versions_digests_and_compose_hash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -596,6 +602,7 @@ services:
                 return fake_image(ref, image_id=SHA_3, digest=SHA_3)
 
             opts = options_for(tmp_path, compose_path=compose)
+            opts.compose_sha256 = hashlib.sha256(compose.read_bytes()).hexdigest()
             with mock.patch.object(
                 docker_utils, "ensure_image", side_effect=ensure
             ), mock.patch.object(
@@ -618,6 +625,10 @@ services:
             resolution["source"]["sha256"],
             compose_sha,
         )
+        self.assertEqual(
+            resolution["source"]["integrity"]["mode"], "pinned-sha256"
+        )
+        self.assertTrue(resolution["source"]["integrity"]["verified"])
         self.assertEqual(resolution["missing_evidence"], [])
         # Floating SafeLine images refresh, the pinned Postgres tag does not.
         refresh_by_ref = {ref: refresh for ref, refresh, _ in calls}
@@ -634,6 +645,7 @@ services:
                     "WAF_BENCH_SAFELINE_IMAGE_PREFIX": "mirror.example/safeline",
                     "WAF_BENCH_SAFELINE_IMAGE_TAG": "2.2.2-test",
                 },
+                trust_compose=True,
             )
             fetched = http_utils.FetchResult(
                 data=self.COMPOSE.encode("utf-8"),
@@ -677,6 +689,7 @@ services:
                     "WAF_BENCH_SAFELINE_IMAGE_TAG": "2.2.2-test",
                 },
                 offline=True,
+                trust_compose=True,
             )
             with mock.patch.object(
                 http_utils, "fetch_bytes", side_effect=AssertionError("network used")
@@ -690,7 +703,9 @@ services:
             self.assertEqual(cached["version"], "v1.2.3-test")
 
             with tempfile.TemporaryDirectory() as empty:
-                missing_cache = options_for(Path(empty), offline=True)
+                missing_cache = options_for(
+                    Path(empty), offline=True, trust_compose=True
+                )
                 with self.assertRaises(PerfSkip):
                     SafeLineAdapter().resolve(missing_cache)
 
@@ -702,6 +717,7 @@ services:
             opts = options_for(
                 tmp_path,
                 compose_path=compose,
+                trust_compose=True,
                 extra={"mgt_port": 19443},
             )
             calls: list[list[object]] = []
@@ -757,6 +773,573 @@ services:
                 any("down" in call and "--remove-orphans" in call for call in calls),
                 calls,
             )
+
+    def test_host_secret_env_never_reaches_expansion_errors_or_resolution(self) -> None:
+        secret = "ghp_SUPER_SECRET_TOKEN_1234567890"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bad_compose = tmp_path / "bad.yaml"
+            bad_compose.write_text(
+                "services:\n  mgt:\n    image: ${GITHUB_TOKEN}\n",
+                encoding="utf-8",
+            )
+            opts = options_for(
+                tmp_path,
+                env={"GITHUB_TOKEN": secret},
+                compose_path=bad_compose,
+                trust_compose=True,
+            )
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    SafeLineAdapter().resolve(opts)
+            self.assertIn("GITHUB_TOKEN", str(raised.exception))
+            self.assertNotIn(secret, str(raised.exception))
+            with self.assertRaises(PerfFailure) as direct:
+                expand_compose_variables(
+                    "${GITHUB_TOKEN}", {"GITHUB_TOKEN": secret}
+                )
+            self.assertNotIn(secret, str(direct.exception))
+            with self.assertRaises(PerfFailure) as defaulted:
+                expand_compose_variables(
+                    "chaitin/${GITHUB_TOKEN:-safeline-mgt:latest}",
+                    {"GITHUB_TOKEN": secret},
+                )
+            self.assertNotIn(secret, str(defaulted.exception))
+
+            secret_image = tmp_path / "secret-image.yaml"
+            secret_image.write_text(
+                "services:\n  mgt:\n    image: ${POSTGRES_PASSWORD}\n",
+                encoding="utf-8",
+            )
+            opts2 = options_for(
+                tmp_path,
+                compose_path=secret_image,
+                trust_compose=True,
+            )
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as raised2:
+                    SafeLineAdapter().resolve(opts2)
+            self.assertIn("not allowed", str(raised2.exception))
+
+            compose = tmp_path / "compose.yaml"
+            compose.write_text(self.COMPOSE, encoding="utf-8")
+
+            def ensure(ref, *, pull=True, refresh=False, offline=False):
+                return fake_image(
+                    ref,
+                    labels={
+                        "org.opencontainers.image.version": "v1.2.3-test"
+                    }
+                    if "safeline-mgt" in ref
+                    else None,
+                )
+
+            opts3 = options_for(
+                tmp_path,
+                env={
+                    "GITHUB_TOKEN": secret,
+                    "IMAGE_PREFIX": "host-env-must-be-ignored",
+                    "IMAGE_TAG": "host-env-tag",
+                    "POSTGRES_PASSWORD": secret,
+                },
+                compose_path=compose,
+                trust_compose=True,
+            )
+            with mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(
+                docker_utils, "probe_image", side_effect=self._probe
+            ):
+                resolution = SafeLineAdapter().resolve(opts3)
+            self.assertNotIn(secret, json.dumps(resolution))
+            refs = [item["ref"] for item in resolution["images"]]
+            self.assertIn("chaitin/safeline-mgt:latest", refs)
+            self.assertFalse(
+                any("host-env" in ref for ref in refs), refs
+            )
+
+    def test_compose_url_and_image_references_are_redacted(self) -> None:
+        secret = "URLSECRET1234567890"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            compose = tmp_path / "compose.yaml"
+            compose.write_text(self.COMPOSE, encoding="utf-8")
+            url = f"https://example.org/compose.yaml?token={secret}"
+            opts = options_for(
+                tmp_path,
+                compose_url=url,
+                trust_compose=True,
+            )
+            fetched = http_utils.FetchResult(
+                data=compose.read_bytes(),
+                url=url,
+                etag=None,
+                last_modified=None,
+            )
+
+            def ensure(ref, *, pull=True, refresh=False, offline=False):
+                return fake_image(
+                    ref,
+                    labels={
+                        "org.opencontainers.image.version": "v1.2.3-test"
+                    }
+                    if "safeline-mgt" in ref
+                    else None,
+                )
+
+            with mock.patch.object(
+                http_utils, "fetch_bytes", return_value=fetched
+            ), mock.patch.object(
+                docker_utils, "ensure_image", side_effect=ensure
+            ), mock.patch.object(
+                docker_utils, "probe_image", side_effect=self._probe
+            ):
+                resolution = SafeLineAdapter().resolve(opts)
+            self.assertNotIn(secret, json.dumps(resolution))
+            self.assertEqual(
+                resolution["source"]["url"], http_utils.redact_url(url)
+            )
+            self.assertIn("[redacted]", resolution["source"]["url"])
+
+            bad_image = f"https://user:{secret}@example.org/app:tag"
+            bad_opts = options_for(
+                tmp_path,
+                compose_path=compose,
+                trust_compose=True,
+                image=bad_image,
+            )
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    SafeLineAdapter().resolve(bad_opts)
+            self.assertNotIn(secret, str(raised.exception))
+            self.assertEqual(
+                http_utils.redact_url(
+                    f"https://user:{secret}@example.org/x?token={secret}#f{secret}"
+                ),
+                "https://***@example.org/x?[redacted]#[redacted]",
+            )
+            self.assertEqual(
+                docker_utils.redact_image_reference(bad_image),
+                "https://***@example.org/[redacted]",
+            )
+            self.assertEqual(
+                docker_utils.redact_image_reference(
+                    f"user:{secret}@registry.example/app:1"
+                ),
+                "***@registry.example/app:1",
+            )
+
+    def test_compose_integrity_requires_pin_or_explicit_trust(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            compose = tmp_path / "compose.yaml"
+            compose.write_text(self.COMPOSE, encoding="utf-8")
+            digest = hashlib.sha256(compose.read_bytes()).hexdigest()
+
+            def ensure(ref, *, pull=True, refresh=False, offline=False):
+                return fake_image(
+                    ref,
+                    labels={
+                        "org.opencontainers.image.version": "v1.2.3-test"
+                    }
+                    if "safeline-mgt" in ref
+                    else None,
+                )
+
+            def mocks():
+                return (
+                    mock.patch.object(docker_utils, "ensure_image", side_effect=ensure),
+                    mock.patch.object(docker_utils, "probe_image", side_effect=self._probe),
+                )
+
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as unpinned:
+                    SafeLineAdapter().resolve(
+                        options_for(tmp_path, compose_path=compose)
+                    )
+            self.assertIn("not pinned", str(unpinned.exception))
+
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as mismatch:
+                    SafeLineAdapter().resolve(
+                        options_for(
+                            tmp_path,
+                            compose_path=compose,
+                            compose_sha256="0" * 64,
+                        )
+                    )
+            self.assertIn("SHA-256 mismatch", str(mismatch.exception))
+
+            m_ensure, m_probe = mocks()
+            with m_ensure, m_probe:
+                pinned = SafeLineAdapter().resolve(
+                    options_for(
+                        tmp_path,
+                        compose_path=compose,
+                        compose_sha256=digest,
+                    )
+                )
+            self.assertEqual(
+                pinned["source"]["integrity"]["mode"], "pinned-sha256"
+            )
+            self.assertTrue(pinned["source"]["integrity"]["verified"])
+
+            m_ensure, m_probe = mocks()
+            with m_ensure, m_probe:
+                trusted = SafeLineAdapter().resolve(
+                    options_for(
+                        tmp_path,
+                        compose_path=compose,
+                        env={"WAF_BENCH_SAFELINE_TRUST_COMPOSE": "1"},
+                    )
+                )
+            self.assertEqual(
+                trusted["source"]["integrity"]["mode"], "explicit-trust"
+            )
+            self.assertFalse(trusted["source"]["integrity"]["verified"])
+
+            with mock.patch.object(
+                http_utils,
+                "fetch_bytes",
+                side_effect=AssertionError("network must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as online_unpinned:
+                    SafeLineAdapter().resolve(options_for(tmp_path))
+            self.assertIn("not pinned", str(online_unpinned.exception))
+
+    def test_cached_compose_integrity_is_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cache = tmp_path / "cache"
+            cache.mkdir(parents=True)
+            (cache / "compose.yaml").write_text(self.COMPOSE, encoding="utf-8")
+            (cache / "compose.meta.json").write_text(
+                json.dumps({"sha256": "0" * 64}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                side_effect=AssertionError("docker must not run"),
+            ):
+                with self.assertRaises(PerfFailure) as raised:
+                    SafeLineAdapter().resolve(
+                        options_for(tmp_path, offline=True, trust_compose=True)
+                    )
+            self.assertIn("recorded SHA-256", str(raised.exception))
+
+    def test_http_scheme_redirect_and_redaction_policy(self) -> None:
+        for bad in (
+            "file:///etc/passwd",
+            "http://example.org/compose.yaml",
+            "https://user:pass@example.org/compose.yaml",
+            "ftp://example.org/compose.yaml",
+            "https://example.org/with space",
+        ):
+            with self.subTest(url=bad), self.assertRaises(PerfFailure):
+                http_utils.validate_https_url(bad)
+        with self.assertRaises(PerfFailure):
+            http_utils.fetch_bytes("file:///etc/passwd")
+        self.assertEqual(
+            http_utils.validate_redirect_target(
+                "https://waf-ce.chaitin.cn/release/latest/compose.yaml",
+                "https://download.chaitin.cn/compose.yaml",
+                allowed_hosts={"waf-ce.chaitin.cn"},
+                allowed_suffixes=("chaitin.cn",),
+            ),
+            "https://download.chaitin.cn/compose.yaml",
+        )
+        for target in (
+            "http://waf-ce.chaitin.cn/compose.yaml",
+            "file:///etc/passwd",
+            "https://evil.example/compose.yaml",
+            "https://user:pass@waf-ce.chaitin.cn/compose.yaml",
+        ):
+            with self.subTest(target=target), self.assertRaises(PerfFailure):
+                http_utils.validate_redirect_target(
+                    "https://waf-ce.chaitin.cn/release/latest/compose.yaml",
+                    target,
+                    allowed_hosts={"waf-ce.chaitin.cn"},
+                    allowed_suffixes=("chaitin.cn",),
+                )
+        handler = http_utils._SafeRedirectHandler(
+            "https://example.org/a",
+            allowed_hosts={"example.org"},
+            max_redirects=1,
+        )
+        with mock.patch.object(
+            urllib.request.HTTPRedirectHandler,
+            "redirect_request",
+            return_value=object(),
+        ):
+            handler.redirect_request(None, None, 302, "", {}, "https://example.org/b")
+            with self.assertRaises(PerfFailure):
+                handler.redirect_request(None, None, 302, "", {}, "https://example.org/c")
+        with self.assertRaises(PerfFailure):
+            http_utils._SafeRedirectHandler(
+                "https://example.org/a", allowed_hosts={"example.org"}
+            ).redirect_request(
+                None, None, 302, "", {}, "https://evil.example/b"
+            )
+
+    def test_compose_policy_rejects_escape_configs_and_accepts_safe_compose(self) -> None:
+        safe = """\
+version: "3"
+services:
+  mgt:
+    image: ${IMAGE_PREFIX}/safeline-mgt:${IMAGE_TAG}
+    network_mode: host
+    privileged: false
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${SAFELINE_DIR}/resources/mgt:/app/data
+      - /etc/localtime:/etc/localtime:ro
+      - safeline-data:/var/lib/data
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD", "true"]
+volumes:
+  safeline-data:
+networks:
+  default:
+    name: safeline_net
+"""
+        variables = {
+            "SAFELINE_DIR": "/tmp/safe/safeline",
+            "IMAGE_PREFIX": "chaitin",
+            "IMAGE_TAG": "latest",
+            "ARCH_SUFFIX": "",
+            "REGION": "",
+            "RELEASE": "",
+            "POSTGRES_IMAGE": "chaitin/safeline-postgres:15.18",
+            "MGT_PORT": "9443",
+            "SUBNET_PREFIX": "172.22.222",
+            "POSTGRES_PASSWORD": "<redacted>",
+            "DETECTOR_MGMT_TOKEN": "<redacted>",
+            "MGT_INTERNAL_TOKEN": "<redacted>",
+            "MGT_LICENSE_INTEGRITY_KEY": "<redacted>",
+            "DETECTOR_AES_KEY": "<redacted>",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            safeline_dir = root / "safeline"
+            (safeline_dir / "resources" / "mgt").mkdir(parents=True)
+            result = validate_compose_policy(
+                safe,
+                {**variables, "SAFELINE_DIR": str(safeline_dir)},
+                safeline_dir=safeline_dir,
+                compose_dir=root,
+            )
+            self.assertEqual(result["images"], ["chaitin/safeline-mgt:latest"])
+            evil = safeline_dir / "resources" / "evil"
+            evil.symlink_to("/etc")
+            escaped = safe.replace(
+                "${SAFELINE_DIR}/resources/mgt",
+                "${SAFELINE_DIR}/resources/evil",
+            )
+            with self.assertRaises(PerfFailure):
+                validate_compose_policy(
+                    escaped,
+                    {**variables, "SAFELINE_DIR": str(safeline_dir)},
+                    safeline_dir=safeline_dir,
+                    compose_dir=root,
+                )
+
+        base = "services:\n  mgt:\n    image: chaitin/safeline-mgt:latest\n"
+        dangerous_snippets = [
+            ("privileged", "    privileged: true\n"),
+            ("privileged-var", "    privileged: ${MGT_PORT}\n"),
+            ("cap-add", "    cap_add: [SYS_ADMIN]\n"),
+            ("cap-all", "    cap_add: [ALL]\n"),
+            ("devices", "    devices: [\"/dev/sda:/dev/sda\"]\n"),
+            ("root-mount", "    volumes: [\"/:/host\"]\n"),
+            ("etc-mount", "    volumes: [\"/etc:/host\"]\n"),
+            (
+                "docker-sock",
+                "    volumes: [\"/var/run/docker.sock:/var/run/docker.sock\"]\n",
+            ),
+            ("relative-escape", "    volumes: [\"../etc:/host\"]\n"),
+            (
+                "rw-localtime",
+                "    volumes: [\"/etc/localtime:/etc/localtime:rw\"]\n",
+            ),
+            ("seccomp", "    security_opt: [seccomp:unconfined]\n"),
+            ("apparmor", "    security_opt: [apparmor:unconfined]\n"),
+            ("pid", "    pid: host\n"),
+            ("ipc", "    ipc: host\n"),
+            ("network-container", "    network_mode: container:host\n"),
+            ("build", "    build: .\n"),
+            ("extends", "    extends: base\n"),
+            ("env-file", "    env_file: /etc/shadow\n"),
+            (
+                "sysctls-host",
+                "    network_mode: host\n    sysctls: [\"kernel.hostname=evil\"]\n",
+            ),
+            (
+                "unknown-variable",
+                "    environment: {TOKEN: ${GITHUB_TOKEN}}\n",
+            ),
+        ]
+        for name, snippet in dangerous_snippets:
+            with self.subTest(name=name):
+                with self.assertRaises(PerfFailure):
+                    validate_compose_policy(
+                        base + snippet,
+                        variables,
+                        safeline_dir=Path("/tmp/safe/safeline"),
+                        compose_dir=Path("/tmp/safe"),
+                    )
+        for bad in (
+            (
+                "include: [other.yaml]\n"
+                "services:\n  mgt:\n    image: chaitin/safeline-mgt:latest\n"
+            ),
+            (
+                "services:\n  mgt:\n    image: chaitin/safeline-mgt:latest\n"
+                "volumes:\n  evil:\n    driver_opts:\n"
+                "      o: bind\n      device: /\n"
+            ),
+            (
+                "services:\n  mgt:\n    image: chaitin/safeline-mgt:latest\n"
+                "    volumes: [\"evil:/data\"]\n"
+                "volumes:\n  evil:\n    external: true\n"
+            ),
+            "services:\n  mgt:\n    image: ${GITHUB_TOKEN}\n",
+        ):
+            with self.assertRaises(PerfFailure):
+                validate_compose_policy(
+                    bad,
+                    variables,
+                    safeline_dir=Path("/tmp/safe/safeline"),
+                    compose_dir=Path("/tmp/safe"),
+                )
+
+    def test_start_revalidates_compose_hash_and_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            compose = tmp_path / "compose.yaml"
+            compose.write_text(self.COMPOSE, encoding="utf-8")
+            opts = options_for(
+                tmp_path,
+                compose_path=compose,
+                trust_compose=True,
+            )
+            calls: list[list[object]] = []
+
+            def run_docker(args, *, timeout=120.0):
+                calls.append(list(args))
+                if args[:2] == ["compose", "-f"] and "ps" in args:
+                    return completed(0, "container-id-1\n")
+                return completed(0)
+
+            with mock.patch.object(
+                docker_utils,
+                "ensure_image",
+                return_value=fake_image(
+                    "chaitin/safeline-mgt:latest",
+                    labels={"org.opencontainers.image.version": "v1.2.3-test"},
+                ),
+            ), mock.patch.object(
+                docker_utils, "probe_image", side_effect=self._probe
+            ), mock.patch.object(
+                docker_utils, "run_docker", side_effect=run_docker
+            ):
+                adapter = SafeLineAdapter()
+                adapter.prepare(opts)
+                runtime_compose = tmp_path / "runtime" / "compose.yaml"
+                self.assertTrue(runtime_compose.is_file())
+                tampered = compose.read_text(encoding="utf-8").replace(
+                    "  mgt:\n",
+                    "  mgt:\n    privileged: true\n",
+                )
+                runtime_compose.write_text(tampered, encoding="utf-8")
+                with self.assertRaises(PerfFailure) as changed:
+                    adapter.start(opts)
+                self.assertIn("changed on disk", str(changed.exception))
+                self.assertFalse(
+                    any("up" in call and "-d" in call for call in calls)
+                )
+
+                state_path = tmp_path / "state" / "safeline.json"
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state["artifacts"]["compose_sha256"] = hashlib.sha256(
+                    runtime_compose.read_bytes()
+                ).hexdigest()
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                with self.assertRaises(PerfFailure) as policy_error:
+                    adapter._start(opts, state)
+                self.assertIn("privileged", str(policy_error.exception))
+                self.assertFalse(
+                    any("up" in call and "-d" in call for call in calls)
+                )
+
+    def test_compose_subprocess_env_strips_host_secrets(self) -> None:
+        env = docker_utils.compose_subprocess_env(
+            {
+                "PATH": "/usr/bin",
+                "HOME": "/home/tester",
+                "DOCKER_HOST": "unix:///var/run/docker.sock",
+                "GITHUB_TOKEN": "secret-token",
+                "COMPOSE_FILE": "/tmp/evil.yaml",
+                "COMPOSE_PROJECT_NAME": "evil",
+            }
+        )
+        self.assertEqual(env.get("PATH"), "/usr/bin")
+        self.assertEqual(env.get("DOCKER_HOST"), "unix:///var/run/docker.sock")
+        self.assertNotIn("GITHUB_TOKEN", env)
+        self.assertNotIn("COMPOSE_FILE", env)
+        self.assertNotIn("COMPOSE_PROJECT_NAME", env)
+
+        captured: dict[str, object] = {}
+
+        def fake_run_command(args, *, timeout=None, env=None):
+            captured["env"] = env
+            return completed(0)
+
+        with mock.patch.object(
+            docker_utils,
+            "run_command",
+            side_effect=fake_run_command,
+        ), mock.patch.dict(
+            os.environ,
+            {
+                "GITHUB_TOKEN": "secret-token",
+                "COMPOSE_FILE": "/tmp/evil.yaml",
+                "PATH": "/usr/bin",
+            },
+            clear=False,
+        ):
+            docker_utils.run_docker(
+                ["compose", "-f", "compose.yaml", "up", "-d"],
+                timeout=1,
+            )
+        compose_env = captured["env"]
+        self.assertIsInstance(compose_env, dict)
+        self.assertNotIn("GITHUB_TOKEN", compose_env)
+        self.assertNotIn("COMPOSE_FILE", compose_env)
+        self.assertEqual(compose_env.get("PATH"), "/usr/bin")
 
 
 class AaWafAdapterTests(unittest.TestCase):
@@ -1312,6 +1895,17 @@ class LifecycleContractTests(unittest.TestCase):
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         for command in ("resolve", "prepare", "start", "stop", "cleanup", "status"):
             self.assertIn(command, help_result.stdout)
+        prepare_help = subprocess.run(
+            [sys.executable, str(script), "prepare", "--help"],
+            cwd=str(REPO_ROOT),
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(prepare_help.returncode, 0, prepare_help.stderr)
+        self.assertIn("--compose-sha256", prepare_help.stdout)
+        self.assertIn("--trust-compose", prepare_help.stdout)
 
         list_result = subprocess.run(
             [sys.executable, str(script), "list", "--json"],

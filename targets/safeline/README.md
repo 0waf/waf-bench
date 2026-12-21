@@ -11,6 +11,29 @@ images, or rules into this repository.
   `https://waf-ce.chaitin.cn/release/latest/compose.yaml`. Override with
   `WAF_BENCH_SAFELINE_COMPOSE_URL`, `WAF_BENCH_SAFELINE_COMPOSE` (local file),
   or the corresponding `targetctl.py` flags.
+- **Compose integrity and trust**: the compose source is never executed
+  silently. Pin its expected digest with `--compose-sha256` (or
+  `WAF_BENCH_SAFELINE_COMPOSE_SHA256`), or explicitly accept an unpinned
+  official/local/override source with `--trust-compose` (or
+  `WAF_BENCH_SAFELINE_TRUST_COMPOSE=1`). A mismatched pin fails before any
+  image resolution or Compose startup. Compose downloads require HTTPS without
+  embedded credentials and follow at most three validated HTTPS redirects;
+  the default official source is restricted to the official host.
+- **Compose policy**: before resolution and again before `start` runs
+  `docker compose up`, the adapter parses the compose YAML and rejects
+  `privileged`, disallowed `cap_add` values (only `NET_BIND_SERVICE` is
+  accepted), devices, host bind mounts outside `SAFELINE_DIR`, Docker socket or
+  sensitive host mounts, host namespace/cgroup settings, custom runtimes,
+  `build`/`extends`/`include`, host `env_file`/`configs`/`secrets`,
+  `seccomp`/AppArmor `unconfined`, and equivalent escape configurations. The
+  prepared compose hash is re-verified before startup.
+- **Variables**: only explicit SafeLine compose variables
+  (`IMAGE_PREFIX`, `IMAGE_TAG`, `ARCH_SUFFIX`, `REGION`, `RELEASE`,
+  `POSTGRES_IMAGE`, `SAFELINE_DIR`, `MGT_PORT`, `POSTGRES_PASSWORD`,
+  `SUBNET_PREFIX`, and the generated internal token/key names) are allowed.
+  Host environment variables are not copied into expansion, and unknown
+  `${...}` references fail immediately. URL query/userinfo and credential-like
+  image references are redacted from errors, logs, and reports.
 - **Images**: compose expressions are expanded with official defaults
   (`IMAGE_PREFIX=chaitin`, `IMAGE_TAG=latest`, the official Postgres tag) and
   then resolved through Docker. Every component image is recorded with its
@@ -30,19 +53,28 @@ images, or rules into this repository.
 ## Lifecycle
 
 ```sh
-python3 scripts/targetctl.py resolve safeline
-python3 scripts/targetctl.py prepare safeline --cache-dir /path/to/cache
+python3 scripts/targetctl.py resolve safeline --trust-compose
+python3 scripts/targetctl.py prepare safeline \
+  --cache-dir /path/to/cache --trust-compose
 python3 scripts/targetctl.py start safeline
 python3 scripts/targetctl.py status safeline
 python3 scripts/targetctl.py stop safeline
 python3 scripts/targetctl.py cleanup safeline
 ```
 
+For an integrity-pinned run, pass
+`--compose-sha256 <64-hex-sha256>` (or set
+`WAF_BENCH_SAFELINE_COMPOSE_SHA256`) to `resolve` and `prepare` instead of
+`--trust-compose`. `start` reuses the recorded integrity mode from the
+prepared state (or accepts an explicit pin for a fresh prepare).
+
 `prepare` downloads the official compose into the local external runtime
 directory (not the repository), resolves/pulls component images, reads the
 exact version, creates the Safeline data/log directories, and writes a 0600
 env file containing randomly generated secrets. `start` runs Docker Compose
-against that downloaded compose file. `stop` runs compose down and releases
+against that downloaded compose file only after re-checking its recorded hash
+and security policy. Docker Compose is invoked with a minimal process
+environment that omits host secrets. `stop` runs compose down and releases
 the single-target lease. `cleanup` also removes the adapter-owned runtime
 directory, while leaving pulled images and the local compose cache.
 

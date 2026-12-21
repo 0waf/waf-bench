@@ -1282,8 +1282,7 @@ def _run(
             message="ban admin socket",
         )
         container_bantool = nginx.runtime_dir / "bantool"
-        shutil.copy2(bantool, container_bantool)
-        container_bantool.chmod(0o755)
+        harness.safe_copy_file(bantool, container_bantool, mode=0o755)
         _check_workers(
             nginx,
             settings.nginx_workers,

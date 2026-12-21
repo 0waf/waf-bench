@@ -24,7 +24,11 @@
   host networking for Tengine; operators must avoid 80/443 conflicts.
 - SafeLine's GPL compose/source is fetched at runtime and never copied into
   this repository. Any future changes to the official compose variable layout
-  may require updating the adapter's variable defaults.
+  may require updating the adapter's explicit variable whitelist. The default
+  compose URL is rolling `latest`; online runs must provide a pinned SHA-256
+  or explicitly opt in to trusting the unpinned source, and compose policy
+  validation rejects privileged containers, dangerous capabilities, devices,
+  and host mounts outside the adapter runtime directory.
 - aaWAF's official packages are large (hundreds of megabytes) and are cached
   only under ignored/external paths. Package layout changes could require
   updating archive inspection.
@@ -62,6 +66,10 @@
 - Official public sources are fetched or resolved at runtime; public docs and
   reports must not link private repositories or non-public 0waf repository
   paths.
+- Benchmark NGINX/container runtime directories are private to the host
+  harness (`0700`), container-managed error logs are read without following
+  symlinks, and host-managed `container.log` diagnostics are written to a
+  separate host-only directory using atomic replacement.
 
 ## Go tooling
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from harness import bench_blazehttp, bench_performance, runtime, targets
-from harness.errors import UsageError
+from harness.errors import PerfFailure, UsageError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -377,6 +378,135 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(runtime.go_version(), "go1.25.0")
         with mock.patch.object(runtime, "run_command", return_value=failure):
             self.assertEqual(runtime.go_version(), "unknown")
+
+    def test_runtime_dir_is_private_and_symlinks_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime_dir = runtime.prepare_runtime_dir(root / "run")
+            self.assertEqual(runtime_dir.stat().st_mode & 0o777, 0o700)
+            for name in runtime.RUNTIME_DIR_NAMES:
+                self.assertEqual(
+                    (runtime_dir / name).stat().st_mode & 0o777,
+                    0o700,
+                )
+            link_root = root / "run-link"
+            link_root.symlink_to(runtime_dir)
+            with self.assertRaises(PerfFailure):
+                runtime.prepare_runtime_dir(link_root)
+            bad_root = root / "bad-run"
+            bad_root.mkdir()
+            victim = root / "victim"
+            victim.mkdir()
+            (bad_root / "client_body_temp").symlink_to(victim)
+            with self.assertRaises(PerfFailure):
+                runtime.prepare_runtime_dir(bad_root)
+
+    def test_host_log_reads_and_writes_do_not_follow_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret_text = "HOST-SECRET-DO-NOT-LEAK"
+            victim = root / "host-secret.txt"
+            victim.write_text(secret_text, encoding="utf-8")
+            run_dir = runtime.prepare_runtime_dir(root / "nginx-run")
+            error_link = run_dir / "error.log"
+            error_link.symlink_to(victim)
+            with self.assertRaises(PerfFailure):
+                runtime.read_regular_file_bytes(error_link)
+            stderr = io.StringIO()
+            with mock.patch.object(sys, "stderr", stderr):
+                self.assertFalse(runtime.dump_file("NGINX error log", error_link))
+            self.assertNotIn(secret_text, stderr.getvalue())
+
+            host_log = run_dir / "container.log"
+            host_log.symlink_to(victim)
+            host_logs = runtime.prepare_host_log_dir(root / "nginx-run-logs")
+            (host_logs / "container.log").write_text(
+                "diagnostic container log", encoding="utf-8"
+            )
+            stderr = io.StringIO()
+            with mock.patch.object(sys, "stderr", stderr):
+                runtime.dump_diagnostics(root, None)
+            self.assertIn("diagnostic container log", stderr.getvalue())
+            self.assertNotIn(secret_text, stderr.getvalue())
+            self.assertEqual(victim.read_text(encoding="utf-8"), secret_text)
+            self.assertTrue(host_log.is_symlink())
+
+            runtime.safe_write_text(host_log, "safe container log")
+            self.assertEqual(victim.read_text(encoding="utf-8"), secret_text)
+            self.assertTrue(runtime.regular_file_exists(host_log))
+            self.assertEqual(host_log.read_text(encoding="utf-8"), "safe container log")
+
+            source = root / "bantool"
+            source.write_bytes(b"tool-bytes")
+            copy_dest = run_dir / "bantool"
+            copy_dest.symlink_to(victim)
+            runtime.safe_copy_file(source, copy_dest, mode=0o755)
+            self.assertEqual(victim.read_text(encoding="utf-8"), secret_text)
+            self.assertEqual(copy_dest.read_bytes(), b"tool-bytes")
+            self.assertEqual(copy_dest.stat().st_mode & 0o777, 0o755)
+
+    def test_nginx_failure_logs_isolated_from_container_mount(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            victim = root / "victim.txt"
+            victim.write_text("original-host-content", encoding="utf-8")
+
+            def fake_run_command(args, *, timeout=None, **kwargs):
+                values = [str(item) for item in args]
+                if values[:2] == ["docker", "run"]:
+                    return subprocess.CompletedProcess(values, 0, "container-id\n", "")
+                if values[:2] == ["docker", "logs"]:
+                    return subprocess.CompletedProcess(
+                        values, 0, "container log line\n", ""
+                    )
+                if values[:2] == ["docker", "inspect"]:
+                    return subprocess.CompletedProcess(values, 1, "", "no such")
+                return subprocess.CompletedProcess(values, 0, "", "")
+
+            with mock.patch.object(
+                runtime, "run_command", side_effect=fake_run_command
+            ), mock.patch.object(
+                runtime,
+                "wait_for_http",
+                side_effect=PerfFailure("not ready"),
+            ):
+                container = runtime.NginxContainer(
+                    "waf-perf-unit:latest",
+                    workdir=root / "work",
+                    conf_name="nginx.conf",
+                    ready_url="http://127.0.0.1:1/",
+                    runtime_dir=root / "nginx-run",
+                )
+                container_mount_log = container.runtime_dir / "container.log"
+                container_mount_log.symlink_to(victim)
+                with self.assertRaises(PerfFailure):
+                    container.__enter__()
+
+            self.assertEqual(victim.read_text(encoding="utf-8"), "original-host-content")
+            self.assertTrue(container_mount_log.is_symlink())
+            persisted = container.logs_dir / "container.log"
+            self.assertTrue(persisted.is_file())
+            self.assertIn("container log line", persisted.read_text(encoding="utf-8"))
+            self.assertNotEqual(persisted.parent, container.runtime_dir)
+
+    def test_keep_output_skips_symlinked_container_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tmp_dir = root / "tmp"
+            (tmp_dir / "results").mkdir(parents=True)
+            (tmp_dir / "results" / "summary.json").write_text(
+                "{}", encoding="utf-8"
+            )
+            victim = root / "host-secret.txt"
+            victim.write_text("HOST-SECRET", encoding="utf-8")
+            run_dir = tmp_dir / "nginx-run"
+            run_dir.mkdir()
+            (run_dir / "error.log").symlink_to(victim)
+            keep = root / "keep"
+            bench_blazehttp._copy_keep_output(tmp_dir, keep)
+            self.assertTrue((keep / "summary.json").is_file())
+            self.assertFalse((keep / "error.log").exists())
+            self.assertEqual(victim.read_text(encoding="utf-8"), "HOST-SECRET")
 
 
 class CliTests(unittest.TestCase):

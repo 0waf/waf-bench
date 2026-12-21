@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterable
 
 from . import REPO_ROOT
 from .adapters import docker as docker_utils
+from .adapters import http as http_utils
 from .adapters.base import SITE_TARGET_ORDER, TARGET_ORDER, sha256_file, utc_now
 from .report_schema import (
     MANIFEST_KIND,
@@ -330,9 +331,37 @@ def _format_metric(metric: Any, metric_name: str) -> str:
     return _cell(value)
 
 
+def _sanitize_report_value(value: Any, *, key: str | None = None) -> Any:
+    if isinstance(value, dict):
+        return {
+            item_key: _sanitize_report_value(item, key=str(item_key))
+            for item_key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _sanitize_report_value(
+                item,
+                key=key if key in {"repo_tags", "repo_digests"} else None,
+            )
+            for item in value
+        ]
+    if not isinstance(value, str):
+        return value
+    if key in {"url", "source"} and value.lower().startswith(
+        ("http://", "https://")
+    ):
+        return http_utils.redact_url(value)
+    if key == "reference" and "://" in value:
+        return http_utils.redact_url(value)
+    if key in {"ref", "image_ref", "repo_tags", "repo_digests"}:
+        return docker_utils.redact_image_reference(value)
+    return value
+
+
 def render_markdown_report(summary: dict[str, Any]) -> str:
     """Render report.md without inventing numbers for missing/unrun metrics."""
 
+    summary = _sanitize_report_value(summary)
     lines: list[str] = []
     complete = summary.get("complete") is True
     lines.append(f"# waf-bench report: {_cell(summary.get('run_id'))}")
@@ -852,6 +881,7 @@ def write_report_bundle(
     if not isinstance(summary_input, dict):
         raise ValueError("report input must be a JSON object")
     summary = json.loads(json.dumps(summary_input))
+    summary = _sanitize_report_value(summary)
     summary["schema_version"] = SCHEMA_VERSION
     summary["kind"] = REPORT_KIND
     for key in ("environment", "ruleset", "metrics", "provenance", "hashes"):

@@ -11,6 +11,8 @@
     "compose_url": "https://waf-ce.chaitin.cn/release/latest/compose.yaml",
     "compose_url_env": "WAF_BENCH_SAFELINE_COMPOSE_URL",
     "compose_path_env": "WAF_BENCH_SAFELINE_COMPOSE",
+    "compose_sha256_env": "WAF_BENCH_SAFELINE_COMPOSE_SHA256",
+    "compose_trust_env": "WAF_BENCH_SAFELINE_TRUST_COMPOSE",
     "defaults": {
       "image_prefix": "chaitin",
       "image_tag": "latest",
@@ -65,7 +67,7 @@
       "cleanup",
       "status"
     ],
-    "start": "docker compose -f <downloaded official compose> --env-file <generated env> up -d",
+    "start": "validate the pinned or explicitly trusted compose hash and security policy, then run docker compose -f <downloaded official compose> --env-file <generated env> up -d with a minimal environment",
     "stop": "docker compose -f <downloaded official compose> --env-file <generated env> down --remove-orphans",
     "single_target_guard": true
   },
@@ -83,8 +85,9 @@
     "sources": "https://waf-ce.chaitin.cn/release/latest/compose.yaml and official SafeLine component images."
   },
   "prepare": [
-    "Fetch the official public compose file (or use a local compose override) and record its source, timestamp, and SHA-256.",
-    "Expand compose image expressions using the latest official image tag, configurable image prefix/tag, and official Postgres image.",
+    "Fetch the official public compose file over HTTPS (or use a local compose override), require an explicit SHA-256 pin or trust opt-in, and record its source, timestamp, SHA-256, and integrity mode.",
+    "Reject unknown compose variables and validate compose policy before resolution and startup: no privileged mode, dangerous capabilities, devices, host namespace escape, build/include, or host bind mounts outside SAFELINE_DIR.",
+    "Expand compose image expressions from the explicit SafeLine variable whitelist using the latest official image tag, configurable image prefix/tag, and official Postgres image.",
     "Resolve every image to its local image ID and registry repo digest, recording each component version.",
     "Read the exact SafeLine version from /app/version in the safeline-mgt image.",
     "Create an external runtime directory with Safeline data/log directories and a 0600 env file for generated secrets.",
@@ -110,7 +113,8 @@
     "This adapter treats the official public compose file as an input; it does not copy or redistribute SafeLine's GPL compose/source into this Apache-2.0 repository.",
     "Live site bootstrap uses the local management console API and resets the disposable admin password; keep it verified against changes to the official compose/console.",
     "Unit tests use mocks and temporary files; real benchmark numbers must come from an actual Docker run.",
-    "Tengine uses host networking in the official compose layout, so port 80/443 conflicts must be resolved by the operator."
+    "Tengine uses host networking in the official compose layout, so port 80/443 conflicts must be resolved by the operator.",
+    "The official compose URL is a rolling latest source; online runs must verify a pinned SHA-256 or explicitly trust the unpinned source, and only the documented SafeLine compose variables are supported."
   ],
   "todo": [
     "Keep the official compose deployment and console site bootstrap compatible with upstream image changes.",

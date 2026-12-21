@@ -1388,6 +1388,7 @@ def build_parser():
 Environment overrides use the same variables as scripts/targetctl.py:
   WAF_BENCH_0WAF_IMAGE, WAF_BENCH_RULES, WAF_BENCH_RULES_SOURCE,
   WAF_BENCH_SAFELINE_COMPOSE_URL/PATH, WAF_BENCH_SAFELINE_IMAGE_TAG,
+  WAF_BENCH_SAFELINE_COMPOSE_SHA256, WAF_BENCH_SAFELINE_TRUST_COMPOSE,
   WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE/IMAGES_PACKAGE,
   WAF_BENCH_MODSECURITY_IMAGE, WAF_CORPUS_DIR.
 
@@ -1512,6 +1513,22 @@ or raw results are committed by this script.
         help="SafeLine local compose file (sets WAF_BENCH_SAFELINE_COMPOSE)",
     )
     parser.add_argument(
+        "--safeline-compose-sha256",
+        default="",
+        help=(
+            "SafeLine compose SHA-256 pin "
+            "(sets WAF_BENCH_SAFELINE_COMPOSE_SHA256)"
+        ),
+    )
+    parser.add_argument(
+        "--safeline-trust-compose",
+        action="store_true",
+        help=(
+            "explicitly trust an unpinned SafeLine compose source "
+            "(sets WAF_BENCH_SAFELINE_TRUST_COMPOSE=1)"
+        ),
+    )
+    parser.add_argument(
         "--aawaf-cloudwaf-package",
         default="",
         help="local aaWAF program package (sets WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE)",
@@ -1535,12 +1552,18 @@ def settings_from_args(args: Any) -> SuiteSettings:
         ("WAF_BENCH_0WAF_IMAGE", args.zero_waf_image),
         ("WAF_BENCH_SAFELINE_IMAGE_TAG", args.safeline_image_tag),
         ("WAF_BENCH_SAFELINE_COMPOSE", args.safeline_compose_path),
+        (
+            "WAF_BENCH_SAFELINE_COMPOSE_SHA256",
+            getattr(args, "safeline_compose_sha256", ""),
+        ),
         ("WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE", args.aawaf_cloudwaf_package),
         ("WAF_BENCH_AAWAF_IMAGES_PACKAGE", args.aawaf_images_package),
         ("WAF_BENCH_MODSECURITY_IMAGE", args.modsecurity_image),
     ):
         if value:
             env[env_name] = value
+    if getattr(args, "safeline_trust_compose", False):
+        env["WAF_BENCH_SAFELINE_TRUST_COMPOSE"] = "1"
     corpus_raw = args.corpus.strip() or str(
         REPO_ROOT / ".data" / "blazehttp" / "testcases"
     )

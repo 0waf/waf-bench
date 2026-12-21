@@ -64,6 +64,8 @@ class ResolveOptions:
     image_tag: str = ""
     compose_url: str = ""
     compose_path: Path | None = None
+    compose_sha256: str = ""
+    trust_compose: bool = False
     urls: dict[str, str] = field(default_factory=dict)
     local_packages: dict[str, Path] = field(default_factory=dict)
     rules_path: Path | None = None
