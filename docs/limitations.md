@@ -127,6 +127,6 @@
 
 ## Go tooling
 
-- The repository pins the published `github.com/0waf/0waf v0.1.5` module. For
+- The repository pins the published `github.com/0waf/0waf v0.1.6` module. For
   local module development, use a temporary `go.work` outside the repository
   with a version-specific local replace if needed.
