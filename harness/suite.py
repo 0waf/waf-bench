@@ -1092,7 +1092,7 @@ def build_summary_input(
         synthetic_payload["sha256"] = canonical_json_sha256(synthetic_payload)
     provenance = {
         "tool": "waf-bench four-target live runner",
-        "tool_version": "0.1.0",
+        "tool_version": "0.1.1",
         "command": _sanitized_command(settings),
         "inputs": [
             {

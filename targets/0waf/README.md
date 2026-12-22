@@ -38,7 +38,7 @@ This directory holds the self-contained policy fixture and manifest for the
 
 1. `WAF_PACK_CHECK_BIN`: path to an executable binary.
 2. `LIBWAF_TOOLS_DIR`: directory containing `waf-pack-check`.
-3. An executable extracted from `0waf/libwaf-tools:v0.1.0` (override with
+3. An executable extracted from `0waf/libwaf-tools:v0.1.2` (override with
    `WAF_BENCH_LIBWAF_TOOLS_IMAGE`).
 
 The tool is never compiled from C sources.

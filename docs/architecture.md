@@ -83,14 +83,14 @@ The repository is a single Go module:
 ```text
 module github.com/0waf/waf-bench
 go 1.26.0
-require github.com/0waf/0waf v0.1.0
+require github.com/0waf/0waf v0.1.4
 ```
 
 `banstate` imports `github.com/0waf/0waf/pkg/ban` and
 `github.com/0waf/0waf/pkg/banadmin`. `replay`, `loadgen`, and `upstream` do
 not depend on 0waf source trees.
 
-For local validation before the public `v0.1.0` tag exists, create a temporary
+For local validation against an unreleased 0waf checkout, create a temporary
 `go.work` outside this repository with a version-specific replace; see
 [running.md](running.md). Do not commit `go.work` or replace directives.
 
@@ -106,7 +106,7 @@ The harness never builds 0waf or C tools from local source:
 - **Rules**: external catalog required via `--rules` or `WAF_BENCH_RULES`; no
   rules are bundled.
 - **`waf-pack-check`**: resolved from `WAF_PACK_CHECK_BIN`,
-  `LIBWAF_TOOLS_DIR`, or extracted from `0waf/libwaf-tools:v0.1.0`
+  `LIBWAF_TOOLS_DIR`, or extracted from `0waf/libwaf-tools:v0.1.2`
   (`WAF_BENCH_LIBWAF_TOOLS_IMAGE`). It is never compiled locally.
 - **Third-party target content**: SafeLine compose/images, aaWAF packages, and
   ModSecurity images/CRS rules are fetched or read at runtime and never
