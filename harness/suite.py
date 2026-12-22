@@ -596,7 +596,13 @@ def start_disposable_upstream(
     stdout_path = work_dir / f"upstream-{label}.out"
     stderr_path = work_dir / f"upstream-{label}.err"
     process = harness.BackgroundProcess(
-        [str(binary), "-listen", f"{host}:{port}"],
+        [
+            str(binary),
+            "-listen",
+            f"{host}:{port}",
+            "-idle-timeout",
+            "5m",
+        ],
         stdout_path=stdout_path,
         stderr_path=stderr_path,
     ).start()
@@ -1092,7 +1098,7 @@ def build_summary_input(
         synthetic_payload["sha256"] = canonical_json_sha256(synthetic_payload)
     provenance = {
         "tool": "waf-bench four-target live runner",
-        "tool_version": "0.1.1",
+        "tool_version": "0.1.2",
         "command": _sanitized_command(settings),
         "inputs": [
             {

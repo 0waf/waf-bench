@@ -40,6 +40,9 @@
   process body budget, and a 15-second idle timeout. The limits are flags
   (`-max-connections`, `-max-request-bytes`, `-max-connection-bytes`,
   `-max-total-bytes`, `-idle-timeout`) rather than benchmark profile knobs.
+  The four-target and native-Nginx runners pass `-idle-timeout 5m` so slow
+  high-latency targets do not fail with spurious 502 responses when reusing
+  an upstream keepalive connection.
 
 ## Version evidence
 
@@ -124,6 +127,6 @@
 
 ## Go tooling
 
-- The repository pins the published `github.com/0waf/0waf v0.1.4` module. For
+- The repository pins the published `github.com/0waf/0waf v0.1.5` module. For
   local module development, use a temporary `go.work` outside the repository
   with a version-specific local replace if needed.

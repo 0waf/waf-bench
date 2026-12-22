@@ -38,7 +38,7 @@ use (
     /path/to/0waf
 )
 
-replace github.com/0waf/0waf v0.1.4 => /path/to/0waf
+replace github.com/0waf/0waf v0.1.5 => /path/to/0waf
 ```
 
 ```sh
@@ -140,7 +140,7 @@ python3 scripts/bench-four-targets.py \
   --corpus .data/blazehttp/testcases \
   --rules /path/outside/repo/rules.json \
   --rules-source "official rules catalog" \
-  --0waf-image 0waf/0waf:v0.1.4 \
+  --0waf-image 0waf/0waf:v0.1.5 \
   --safeline-trust-compose \
   --output-dir reports/<run-id>
 ```
@@ -167,7 +167,9 @@ automatically unless `WAF_BENCH_SAFELINE_SUBNET_PREFIX` is set.
 
 The disposable Go upstream enforces connection and body limits by default
 (256 connections, 4 MiB per request, 4 GiB per connection, 1 TiB process
-budget, 15s idle timeout). Host-network targets (SafeLine Tengine, aaWAF
+budget, 15s idle timeout; the four-target and native-Nginx runners pass
+`-idle-timeout 5m` to avoid stale keepalive connections on slow targets).
+Host-network targets (SafeLine Tengine, aaWAF
 OpenResty/console, and the official ModSecurity nginx image) can still bind
 all interfaces from their upstream templates; run the benchmark on an
 isolated workstation/namespace or apply the firewall guidance in
