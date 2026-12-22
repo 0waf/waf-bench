@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "waf-bench-report-manifest",
+  "run_id": "2026-12-22-four-target",
+  "date": "2026-12-22",
+  "status": "complete",
+  "complete": true,
+  "files": {
+    "summary": {
+      "path": "summary.json",
+      "sha256": "be9cca4382b4dda740f18c0e432ef66e2e47314ebd64a0691c2d6759c669dea6",
+      "size_bytes": 58410
+    },
+    "report_md": {
+      "path": "report.md",
+      "sha256": "d5a5a095bf4a868ac8d550d3b43092522e24fd2a651a11e09ffdefc99c1b92c3",
+      "size_bytes": 11992
+    },
+    "site_entry": {
+      "path": "site-entry.json",
+      "sha256": "d36f8b0016c5665360437815cc899c0b74b99e12e11c6723d4073d613f097947",
+      "size_bytes": 25821
+    }
+  },
+  "generator": {
+    "tool": "waf-bench",
+    "script": "tools/generate_report.py",
+    "generated_at": "2026-12-22T05:41:10Z",
+    "command": [
+      "python3",
+      "scripts/bench-four-targets.py"
+    ]
+  },
+  "hashes": {
+    "ruleset": "2a5eebbb24f92585e36b5fa4159df2a15e270719e66151284f7636266e62df7e",
+    "datasets": [
+      {
+        "name": "BlazeHTTP",
+        "sha256": "583643f1d750e8d25efe188a192899be26fa3373d714f8b6702d287f99efc291"
+      }
+    ],
+    "raw_results": [
+      {
+        "path": "raw-results/0waf.json",
+        "sha256": "084c0db4e881dddd2bc8aa0dd0f7de1d656f220dfc8dec99fa2b05479f17a571"
+      },
+      {
+        "path": "raw-results/0waf-synthetic.json",
+        "sha256": "0098caafb0dcdef15e68c79a613b4ecde1302df3996d31930a993ca8996fcd94"
+      },
+      {
+        "path": "raw-results/safeline.json",
+        "sha256": "9c4b7b31a21fbc09d80632b5be7551345c4eef8c0672d91d07a2c5d2cfa7ade5"
+      },
+      {
+        "path": "raw-results/safeline-synthetic.json",
+        "sha256": "e7ba7175a5d1f86052021b1c820c40c170040957e2bf5f97fb54f5268d988f41"
+      },
+      {
+        "path": "raw-results/baota-aawaf.json",
+        "sha256": "8619e60a23fdfd3adcb8b9e0648751dc6b9c3eec8d944cb56a34a983c2b9b9fa"
+      },
+      {
+        "path": "raw-results/baota-aawaf-synthetic.json",
+        "sha256": "1760ad59bb8eec5efb8a5bcd30c033f0b5240a134227c1332e432bfb2f6093ff"
+      },
+      {
+        "path": "raw-results/nginx-modsecurity.json",
+        "sha256": "eee4a520641731a57e4e9d4c15a12c9f1d1b62e8e9fac9867f64a33152188bdd"
+      },
+      {
+        "path": "raw-results/nginx-modsecurity-synthetic.json",
+        "sha256": "924a451606163544c6d504e2560da12c26f7da830e735079db063e6edf730e35"
+      }
+    ]
+  }
+}
