@@ -1,0 +1,1593 @@
+{
+  "run_id": "2026-12-22-v0.1.6-four-target",
+  "date": "2026-12-22",
+  "generated_at": "2026-12-22T13:44:11Z",
+  "environment": {
+    "host": "debian",
+    "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+    "cpu_count": 24,
+    "memory": "21.5 GiB",
+    "memory_total_kib": 22542000,
+    "kernel": "6.18.33.1-microsoft-standard-WSL2",
+    "docker": "29.5.3",
+    "cpuset": "0-23",
+    "origin": "self-hosted-workstation",
+    "upstream": "disposable Go HTTP upstream on loopback/host address (upstream/)",
+    "os": "Linux 6.18.33.1-microsoft-standard-WSL2 x86_64",
+    "architecture": "x86_64",
+    "python_version": "3.13.5"
+  },
+  "targets": [
+    {
+      "name": "0waf",
+      "site_target": "0waf",
+      "product": "0waf",
+      "version": "v0.1.6",
+      "digest": "sha256:e7cd4d79b9cd3ca776f2aa9922c3000fb43460b1d964a4797bd1a327c8fb4d2d",
+      "digest_kind": "repo_digest",
+      "source": {
+        "kind": "docker-image",
+        "reference": "0waf/0waf:v0.1.6",
+        "url": null,
+        "override": "env:WAF_BENCH_0WAF_IMAGE",
+        "latest": false,
+        "resolved_at": "2026-12-22T13:37:00Z"
+      },
+      "image": {
+        "ref": "0waf/0waf:v0.1.6",
+        "image_id": "sha256:55012a45a23431d1b3cf9faa3a4ff17268b48495a22c26919b682e723cde1d20",
+        "repo_digest": "sha256:e7cd4d79b9cd3ca776f2aa9922c3000fb43460b1d964a4797bd1a327c8fb4d2d",
+        "digest": "sha256:e7cd4d79b9cd3ca776f2aa9922c3000fb43460b1d964a4797bd1a327c8fb4d2d",
+        "digest_kind": "repo_digest",
+        "repo_digests": [
+          "0waf/0waf@sha256:e7cd4d79b9cd3ca776f2aa9922c3000fb43460b1d964a4797bd1a327c8fb4d2d"
+        ],
+        "repo_tags": [
+          "0waf/0waf:v0.1.6"
+        ],
+        "architecture": "amd64",
+        "os": "linux",
+        "created": "2026-12-22T13:32:23.752969681Z",
+        "size_bytes": 151407654,
+        "version": "v0.1.6"
+      },
+      "images": [
+        {
+          "ref": "0waf/0waf:v0.1.6",
+          "image_id": "sha256:55012a45a23431d1b3cf9faa3a4ff17268b48495a22c26919b682e723cde1d20",
+          "repo_digest": "sha256:e7cd4d79b9cd3ca776f2aa9922c3000fb43460b1d964a4797bd1a327c8fb4d2d",
+          "digest": "sha256:e7cd4d79b9cd3ca776f2aa9922c3000fb43460b1d964a4797bd1a327c8fb4d2d",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "0waf/0waf@sha256:e7cd4d79b9cd3ca776f2aa9922c3000fb43460b1d964a4797bd1a327c8fb4d2d"
+          ],
+          "repo_tags": [
+            "0waf/0waf:v0.1.6"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-12-22T13:32:23.752969681Z",
+          "size_bytes": 151407654,
+          "version": "v0.1.6"
+        }
+      ],
+      "resident": {
+        "name": "nginx",
+        "version": "1.30.9",
+        "nginx_version": "1.30.9",
+        "libwaf_version": "0.1.2",
+        "contract_version": "0.1.2"
+      },
+      "rules": {
+        "source": "0waf official clean-room baseline catalog (101 rules, Apache-2.0)",
+        "version": "sha256:d1a64ceb7c4b8f306d72d5770aa7e5a167d4403f542fd1dd9048f62e6040e85b",
+        "sha256": "2a5eebbb24f92585e36b5fa4159df2a15e270719e66151284f7636266e62df7e",
+        "count": 101,
+        "bundled": false,
+        "content_addressed_version": false,
+        "origin": "flag:--rules",
+        "size_bytes": 54619
+      },
+      "version_evidence": [
+        "nginx:1.30.9",
+        "tag:v0.1.6"
+      ],
+      "missing_evidence": [],
+      "resolved_at": "2026-12-22T13:37:00Z"
+    },
+    {
+      "name": "safeline",
+      "site_target": "safeline",
+      "product": "SafeLine CE",
+      "version": "v9.4.7",
+      "digest": "sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0",
+      "digest_kind": "repo_digest",
+      "source": {
+        "kind": "local-compose",
+        "reference": "compose.yaml",
+        "url": null,
+        "override": "env:WAF_BENCH_SAFELINE_COMPOSE",
+        "latest": false,
+        "resolved_at": "2026-12-22T13:38:13Z",
+        "sha256": "0bb6111f753f3851cfac840e551f10341e3fa996653241342207ffc1c5b393cb",
+        "size_bytes": 6886,
+        "integrity": {
+          "mode": "pinned-sha256",
+          "verified": true,
+          "expected_sha256": "0bb6111f753f3851cfac840e551f10341e3fa996653241342207ffc1c5b393cb"
+        }
+      },
+      "image": {
+        "ref": "chaitin/safeline-mgt:latest",
+        "image_id": "sha256:fc7f0fbbe3db8b5c593ef9ea82bac309877357d08c2ef64cb45458aed5d08f91",
+        "repo_digest": "sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0",
+        "digest": "sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0",
+        "digest_kind": "repo_digest",
+        "repo_digests": [
+          "chaitin/safeline-mgt@sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0"
+        ],
+        "repo_tags": [
+          "chaitin/safeline-mgt:9.4.7",
+          "chaitin/safeline-mgt:latest"
+        ],
+        "architecture": "amd64",
+        "os": "linux",
+        "created": "2026-11-21T12:25:05.819287095Z",
+        "size_bytes": 75071512,
+        "role": "mgt",
+        "version": "v9.4.7",
+        "version_basis": "file:/app/version=v9.4.7"
+      },
+      "images": [
+        {
+          "ref": "chaitin/safeline-mgt:latest",
+          "image_id": "sha256:fc7f0fbbe3db8b5c593ef9ea82bac309877357d08c2ef64cb45458aed5d08f91",
+          "repo_digest": "sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0",
+          "digest": "sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "chaitin/safeline-mgt@sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0"
+          ],
+          "repo_tags": [
+            "chaitin/safeline-mgt:9.4.7",
+            "chaitin/safeline-mgt:latest"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-11-21T12:25:05.819287095Z",
+          "size_bytes": 75071512,
+          "role": "mgt",
+          "version": "v9.4.7",
+          "version_basis": "file:/app/version=v9.4.7"
+        },
+        {
+          "ref": "chaitin/safeline-postgres:15.18",
+          "image_id": "sha256:134ccb09933ba9cc7234bcfa743e8093ded7f5954108bf5e7279dfc5ca9192d8",
+          "repo_digest": "sha256:1f71da8c863b7f9bd17b081e8131a4b248144ff8c211753e088d86a1ffb11b79",
+          "digest": "sha256:1f71da8c863b7f9bd17b081e8131a4b248144ff8c211753e088d86a1ffb11b79",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "chaitin/safeline-postgres@sha256:1f71da8c863b7f9bd17b081e8131a4b248144ff8c211753e088d86a1ffb11b79"
+          ],
+          "repo_tags": [
+            "chaitin/safeline-postgres:15.18"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-07-22T10:12:04.662028418Z",
+          "size_bytes": 567354911,
+          "role": "postgres",
+          "version": "15.18",
+          "version_basis": "tag=15.18"
+        },
+        {
+          "ref": "chaitin/safeline-detector:latest",
+          "image_id": "sha256:cbd6e38511ef4d09aef65883abf5577e5a7ae6056993adad4fa0f79c95a9eece",
+          "repo_digest": "sha256:eeaf36f3057657ebb9447e3465db1a4e785156a9817155c5b020b85edd028d15",
+          "digest": "sha256:eeaf36f3057657ebb9447e3465db1a4e785156a9817155c5b020b85edd028d15",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "chaitin/safeline-detector@sha256:eeaf36f3057657ebb9447e3465db1a4e785156a9817155c5b020b85edd028d15"
+          ],
+          "repo_tags": [
+            "chaitin/safeline-detector:9.4.7",
+            "chaitin/safeline-detector:latest"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-11-21T12:22:52.411568832Z",
+          "size_bytes": 297350322,
+          "role": "detector",
+          "version": "v9.4.7",
+          "version_basis": "component of SafeLine release v9.4.7"
+        },
+        {
+          "ref": "chaitin/safeline-tengine:latest",
+          "image_id": "sha256:238f20b498550ad57a5268bae9ffb725867bc210b4bd15c5ce3e3f407dcc882c",
+          "repo_digest": "sha256:86d365ec90f8167f6ff6d14ae3cc1295ceec9b2061808bfb70289f5c1f87520c",
+          "digest": "sha256:86d365ec90f8167f6ff6d14ae3cc1295ceec9b2061808bfb70289f5c1f87520c",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "chaitin/safeline-tengine@sha256:86d365ec90f8167f6ff6d14ae3cc1295ceec9b2061808bfb70289f5c1f87520c"
+          ],
+          "repo_tags": [
+            "chaitin/safeline-tengine:9.4.7",
+            "chaitin/safeline-tengine:latest"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-11-21T12:23:21.067913311Z",
+          "size_bytes": 134686772,
+          "role": "tengine",
+          "version": "v9.4.7",
+          "version_basis": "component of SafeLine release v9.4.7"
+        },
+        {
+          "ref": "chaitin/safeline-luigi:latest",
+          "image_id": "sha256:94259da0cb1a474e07c6ea98d636ec6c1394b1290693d9045e0026e9f53ae497",
+          "repo_digest": "sha256:7e59edc8e31b63e841b6e5f31284d8347030c50bbf7d77d1827cbaa813672bf1",
+          "digest": "sha256:7e59edc8e31b63e841b6e5f31284d8347030c50bbf7d77d1827cbaa813672bf1",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "chaitin/safeline-luigi@sha256:7e59edc8e31b63e841b6e5f31284d8347030c50bbf7d77d1827cbaa813672bf1"
+          ],
+          "repo_tags": [
+            "chaitin/safeline-luigi:9.4.7",
+            "chaitin/safeline-luigi:latest"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-11-21T12:23:18.15094532Z",
+          "size_bytes": 206997594,
+          "role": "luigi",
+          "version": "v9.4.7",
+          "version_basis": "component of SafeLine release v9.4.7"
+        },
+        {
+          "ref": "chaitin/safeline-fvm:latest",
+          "image_id": "sha256:0d4aca20bea8046325cefe27efb7044b6718dc4530d74d0a2c5016eac032406c",
+          "repo_digest": "sha256:9e9972a3c2ccfaf8fb1a63987bbf4b92121ced38010d67ebd1d4579c0ebca1c5",
+          "digest": "sha256:9e9972a3c2ccfaf8fb1a63987bbf4b92121ced38010d67ebd1d4579c0ebca1c5",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "chaitin/safeline-fvm@sha256:9e9972a3c2ccfaf8fb1a63987bbf4b92121ced38010d67ebd1d4579c0ebca1c5"
+          ],
+          "repo_tags": [
+            "chaitin/safeline-fvm:9.4.7",
+            "chaitin/safeline-fvm:latest"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-11-21T12:23:17.358313754Z",
+          "size_bytes": 306937289,
+          "role": "fvm",
+          "version": "v9.4.7",
+          "version_basis": "component of SafeLine release v9.4.7"
+        },
+        {
+          "ref": "chaitin/safeline-chaos:latest",
+          "image_id": "sha256:2bcc70e8839f85dda283631eaed5e256c8552d6e20b85de87e0bc8a2a33fcdde",
+          "repo_digest": "sha256:6d3b545ee7be759113d1b93f020553b37801f7d74740df3fb18c299c8a36b96d",
+          "digest": "sha256:6d3b545ee7be759113d1b93f020553b37801f7d74740df3fb18c299c8a36b96d",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "chaitin/safeline-chaos@sha256:6d3b545ee7be759113d1b93f020553b37801f7d74740df3fb18c299c8a36b96d"
+          ],
+          "repo_tags": [
+            "chaitin/safeline-chaos:9.4.7",
+            "chaitin/safeline-chaos:latest"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-11-21T12:24:10.883257437Z",
+          "size_bytes": 260917223,
+          "role": "chaos",
+          "version": "v9.4.7",
+          "version_basis": "component of SafeLine release v9.4.7"
+        }
+      ],
+      "resident": {
+        "name": "safeline-mgt",
+        "version": "v9.4.7",
+        "nginx_version": "1.31.9",
+        "commit": "fe64ce68d703844a2a618116bcc94d94d9ba9f95",
+        "built_at": "2026-11-21T12:24:43Z"
+      },
+      "rules": {
+        "source": "bundled in safeline-detector component image",
+        "version": "v9.4.7",
+        "sha256": null,
+        "bundled": true,
+        "image_role": "detector",
+        "image_ref": "chaitin/safeline-detector:latest",
+        "image_digest": "sha256:eeaf36f3057657ebb9447e3465db1a4e785156a9817155c5b020b85edd028d15"
+      },
+      "version_evidence": [
+        "file:/app/version=v9.4.7"
+      ],
+      "missing_evidence": [],
+      "resolved_at": "2026-12-22T13:38:13Z"
+    },
+    {
+      "name": "baota-aawaf",
+      "site_target": "aawaf",
+      "product": "宝塔 aaWAF",
+      "version": "7.8",
+      "digest": "sha256:1566df1585b375281129689177e0c54d6dea004c0cd34c90a2b487a6f976767c",
+      "digest_kind": "package_sha256",
+      "source": {
+        "kind": "local-package",
+        "reference": "cloudwaf-latest.tar.gz",
+        "url": null,
+        "override": "env:WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE",
+        "latest": false,
+        "resolved_at": "2026-12-22T13:41:21Z",
+        "sha256": "1566df1585b375281129689177e0c54d6dea004c0cd34c90a2b487a6f976767c",
+        "size_bytes": 52308106
+      },
+      "packages": {
+        "cloudwaf": {
+          "kind": "local-package",
+          "reference": "cloudwaf-latest.tar.gz",
+          "url": null,
+          "override": "env:WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE",
+          "latest": false,
+          "resolved_at": "2026-12-22T13:41:21Z",
+          "sha256": "1566df1585b375281129689177e0c54d6dea004c0cd34c90a2b487a6f976767c",
+          "size_bytes": 52308106
+        },
+        "images": {
+          "kind": "local-package",
+          "reference": "btwaf_mysql_openresty-latest.tar.gz",
+          "url": null,
+          "override": "env:WAF_BENCH_AAWAF_IMAGES_PACKAGE",
+          "latest": false,
+          "resolved_at": "2026-12-22T13:41:23Z",
+          "sha256": "91cc0d38e5efef9e22811fc7e460966a8b364f95886672c44aea8d9581bd7b99",
+          "size_bytes": 525881806
+        }
+      },
+      "version_file": {
+        "path": "console/.ver",
+        "value": "7.8"
+      },
+      "images": [
+        {
+          "ref": "btwaf-openresty:latest",
+          "archive_member": "btwaf-openresty:latest.tar",
+          "archive_sha256": "a15b946a0ee9db296dd7405a7b85f4a5e7c677eeab900e5cb20cd00159230bd6",
+          "repo_tags": [
+            "btwaf-openresty:latest"
+          ],
+          "image_id": "sha256:98a4b5e0d54d263e413edcc2d4709d72b8b12babc6e4d17c25527c13b39dc004",
+          "digest": "sha256:98a4b5e0d54d263e413edcc2d4709d72b8b12babc6e4d17c25527c13b39dc004",
+          "digest_kind": "image_id",
+          "config_digest": "sha256:98a4b5e0d54d263e413edcc2d4709d72b8b12babc6e4d17c25527c13b39dc004",
+          "config_path": "blobs/sha256/98a4b5e0d54d263e413edcc2d4709d72b8b12babc6e4d17c25527c13b39dc004",
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-11-23T15:55:29.887435618Z",
+          "version": "1.31.9.1-restyrepo-amd64",
+          "version_basis": "label:org.opencontainers.image.version",
+          "labels": {
+            "maintainer": "Evan Wies <evan@neomantra.net>",
+            "org.opencontainers.image.created": "2026-11-23T15:50:38.075Z",
+            "org.opencontainers.image.description": "Docker tooling for OpenResty",
+            "org.opencontainers.image.licenses": "BSD-2-Clause",
+            "org.opencontainers.image.revision": "574ce7036525fbe16146fea72016649c6dd4f418",
+            "org.opencontainers.image.source": "https://github.com/openresty/docker-openresty",
+            "org.opencontainers.image.title": "docker-openresty",
+            "org.opencontainers.image.url": "https://github.com/openresty/docker-openresty",
+            "org.opencontainers.image.version": "1.31.9.1-restyrepo-amd64",
+            "resty_add_package_builddeps": "",
+            "resty_add_package_rundeps": "",
+            "resty_config_deps": "--with-pcre     --with-cc-opt='-DNGX_LUA_ABORT_AT_PANIC -I/usr/local/openresty/pcre2/include -I/usr/local/openresty/openssl3/include'     --with-ld-opt='-L/usr/local/openresty/pcre2/lib -L/usr/local/openresty/openssl3/lib -Wl,-rpath,/usr/local/openresty/pcre2/lib:/usr/local/openresty/openssl3/lib'     ",
+            "resty_config_options": "    --with-compat     --without-http_rds_json_module     --without-http_rds_csv_module     --without-lua_rds_parser     --without-mail_pop3_module     --without-mail_imap_module     --without-mail_smtp_module     --with-http_addition_module     --with-http_auth_request_module     --with-http_dav_module     --with-http_flv_module     --with-http_geoip_module=dynamic     --with-http_gunzip_module     --with-http_gzip_static_module     --with-http_image_filter_module=dynamic     --with-http_mp4_module     --with-http_random_index_module     --with-http_realip_module     --with-http_secure_link_module     --with-http_slice_module     --with-http_ssl_module     --with-http_stub_status_module     --with-http_sub_module     --with-http_v2_module     --with-http_v3_module     --with-http_xslt_module=dynamic     --with-ipv6     --with-mail     --with-mail_ssl_module     --with-md5-asm     --with-sha1-asm     --with-stream     --with-stream_ssl_module     --with-stream_ssl_preread_module     --with-threads     ",
+            "resty_config_options_more": "",
+            "resty_eval_post_download_pre_configure": "",
+            "resty_eval_post_make": "",
+            "resty_eval_pre_configure": "",
+            "resty_eval_pre_make": "",
+            "resty_image_base": "debian",
+            "resty_image_tag": "trixie-slim",
+            "resty_luajit_options": "--with-luajit-xcflags='-DLUAJIT_NUMMODE=2 -DLUAJIT_ENABLE_LUA52COMPAT'",
+            "resty_luajit_ref": "",
+            "resty_luajit_repo": "https://github.com/openresty/luajit2.git",
+            "resty_luarocks_version": "3.13.0",
+            "resty_openssl_build_options": "enable-camellia enable-seed enable-rfc3779 enable-cms enable-md2 enable-rc5         enable-weak-ssl-ciphers enable-ssl3 enable-ssl3-method enable-md2 enable-ktls enable-fips         ",
+            "resty_openssl_patch_version": "3.5.5",
+            "resty_openssl_url_base": "https://github.com/openssl/openssl/releases/download/openssl-3.5.8",
+            "resty_openssl_version": "3.5.8",
+            "resty_pcre_build_options": "--enable-jit --enable-pcre2grep-jit --disable-bsr-anycrlf --disable-coverage --disable-ebcdic --disable-fuzz-support     --disable-jit-sealloc --disable-never-backslash-C --enable-newline-is-lf --enable-pcre2-8 --enable-pcre2-16 --enable-pcre2-32     --enable-pcre2grep-callout --enable-pcre2grep-callout-fork --disable-pcre2grep-libbz2 --disable-pcre2grep-libz --disable-pcre2test-libedit     --enable-percent-zt --disable-rebuild-chartables --enable-shared --disable-static --disable-silent-rules --enable-unicode --disable-valgrind     ",
+            "resty_pcre_options": "--with-pcre-jit",
+            "resty_pcre_sha256": "929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae",
+            "resty_pcre_version": "10.49",
+            "resty_version": "v1.31.9.1"
+          },
+          "layers": 4
+        },
+        {
+          "ref": "btwaf-mysql:latest",
+          "archive_member": "btwaf-mysql:latest.tar",
+          "archive_sha256": "47c87493392113b883aee9da67c736841b2a2d6f8d6675d60e6e03836f4ad417",
+          "repo_tags": [
+            "btwaf-mysql:latest"
+          ],
+          "image_id": "sha256:0f1a0ccadda3a1734d1db557e203ec58621d56fa248525016e85fe4f631311ec",
+          "digest": "sha256:0f1a0ccadda3a1734d1db557e203ec58621d56fa248525016e85fe4f631311ec",
+          "digest_kind": "image_id",
+          "config_digest": "sha256:0f1a0ccadda3a1734d1db557e203ec58621d56fa248525016e85fe4f631311ec",
+          "config_path": "blobs/sha256/0f1a0ccadda3a1734d1db557e203ec58621d56fa248525016e85fe4f631311ec",
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-11-03T00:28:00.628827072Z",
+          "version": null,
+          "version_basis": null,
+          "labels": {},
+          "layers": 10
+        }
+      ],
+      "resident": {
+        "name": "btwaf-console",
+        "version": "7.8",
+        "engine_version": "5.3",
+        "nginx_version": null
+      },
+      "rules": {
+        "source": "bundled in cloudwaf program package",
+        "version": "5.3",
+        "sha256": null,
+        "bundled": true,
+        "version_file": {
+          "path": "nginx/conf.d/waf/version",
+          "value": "5.3"
+        }
+      },
+      "version_evidence": [
+        "file:console/.ver=7.8",
+        "file:nginx/conf.d/waf/version=5.3",
+        "image:btwaf-openresty:latest=sha256:98a4b5e0d54d263e413edcc2d4709d72b8b12babc6e4d17c25527c13b39dc004",
+        "image:btwaf-mysql:latest=sha256:0f1a0ccadda3a1734d1db557e203ec58621d56fa248525016e85fe4f631311ec"
+      ],
+      "missing_evidence": [],
+      "resolved_at": "2026-12-22T13:41:25Z"
+    },
+    {
+      "name": "nginx-modsecurity",
+      "site_target": "modsecurity",
+      "product": "ModSecurity + OWASP CRS",
+      "version": "4.31.0",
+      "digest": "sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd",
+      "digest_kind": "repo_digest",
+      "source": {
+        "kind": "docker-image",
+        "reference": "owasp/modsecurity-crs:nginx",
+        "url": null,
+        "override": "env:WAF_BENCH_MODSECURITY_IMAGE",
+        "latest": true,
+        "resolved_at": "2026-12-22T13:42:49Z"
+      },
+      "image": {
+        "ref": "owasp/modsecurity-crs:nginx",
+        "image_id": "sha256:6b140ddb0182eaa4996acc686a4b4e93b7c22bea34d15579cf320b6a743c0364",
+        "repo_digest": "sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd",
+        "digest": "sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd",
+        "digest_kind": "repo_digest",
+        "repo_digests": [
+          "owasp/modsecurity-crs@sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd"
+        ],
+        "repo_tags": [
+          "owasp/modsecurity-crs:nginx"
+        ],
+        "architecture": "amd64",
+        "os": "linux",
+        "created": "2026-12-20T03:15:56.158781134Z",
+        "size_bytes": 240255785,
+        "version": "4.31.0"
+      },
+      "images": [
+        {
+          "ref": "owasp/modsecurity-crs:nginx",
+          "image_id": "sha256:6b140ddb0182eaa4996acc686a4b4e93b7c22bea34d15579cf320b6a743c0364",
+          "repo_digest": "sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd",
+          "digest": "sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd",
+          "digest_kind": "repo_digest",
+          "repo_digests": [
+            "owasp/modsecurity-crs@sha256:254e73f5add9a16a8a18b170da893bf7604619a0ef1bf4156f9c0a20c42cbcfd"
+          ],
+          "repo_tags": [
+            "owasp/modsecurity-crs:nginx"
+          ],
+          "architecture": "amd64",
+          "os": "linux",
+          "created": "2026-12-20T03:15:56.158781134Z",
+          "size_bytes": 240255785,
+          "version": "4.31.0"
+        }
+      ],
+      "resident": {
+        "name": "ModSecurity",
+        "version": "3.0.18",
+        "modsecurity_version": "3.0.18",
+        "nginx_version": "1.30.9",
+        "crs_version": "4.31.0"
+      },
+      "rules": {
+        "source": "OWASP CRS bundled in the official image",
+        "version": "4.31.0",
+        "sha256": null,
+        "count": 636,
+        "rule_files": 27,
+        "bundled": true,
+        "path": "/opt/owasp-crs/rules"
+      },
+      "version_evidence": [
+        "probe:/opt/owasp-crs/crs-setup.conf=crs:4.31.0",
+        "probe:/usr/local/modsecurity/lib/libmodsecurity.so=modsecurity:3.0.18",
+        "probe:nginx=1.30.9",
+        "probe:/opt/owasp-crs/rules=rule_ids:636",
+        "probe:/opt/owasp-crs/rules=active_files:27"
+      ],
+      "missing_evidence": [],
+      "resolved_at": "2026-12-22T13:42:49Z"
+    }
+  ],
+  "ruleset": {
+    "source": "0waf official clean-room baseline catalog (101 rules, Apache-2.0)",
+    "version": "sha256:d1a64ceb7c4b8f306d72d5770aa7e5a167d4403f542fd1dd9048f62e6040e85b",
+    "sha256": "2a5eebbb24f92585e36b5fa4159df2a15e270719e66151284f7636266e62df7e",
+    "count": 101
+  },
+  "datasets": [
+    {
+      "name": "BlazeHTTP",
+      "id": "blazehttp",
+      "version": "v0.3.0",
+      "source": "https://github.com/chaitin/blazehttp",
+      "revision": "afc88a94d03db1cd52156c34c3c9c58053c9f658",
+      "samples": 33877,
+      "black": 658,
+      "white": 33219,
+      "sha256": "583643f1d750e8d25efe188a192899be26fa3373d714f8b6702d287f99efc291",
+      "hash_kind": "sorted-file-sha256-tree",
+      "scopes": {
+        "full": {
+          "samples": 33877,
+          "black": 658,
+          "white": 33219,
+          "sha256": "583643f1d750e8d25efe188a192899be26fa3373d714f8b6702d287f99efc291",
+          "exclusions": []
+        },
+        "effective": {
+          "samples": 33857,
+          "black": 638,
+          "white": 33219,
+          "sha256": "3ecb7bfd70f34eac5a75e995f1d7fcb1b0ee5fab8a1af25d9be3a21c60905fff",
+          "exclusions": [
+            "4f/7f/c352b5295ad70d7c460cb2d1c320.black",
+            "89/ec/26b7057003ad7a963dfe10ae6c5d.black",
+            "9d/63/c67fbe36bf4ee152ae5af849df35.black",
+            "9d/fb/d8758da86a7e57209ade8d184b3b.black",
+            "a3/e2/3bea836fa59d23739b6bff14772b.black",
+            "a4/ea/babed1be417633f552a220969d7f.black",
+            "a9/0b/12e71d2a576b4ad41e15d61cebff.black",
+            "ad/ce/1bb6593847438f7e1aab4755a363.black",
+            "bf/6f/c4193dd4384f6c5e145fbc909292.black",
+            "c0/89/6cbe70f48c5fd7492607415e1918.black",
+            "c2/14/44c7ca191769289924c18167598b.black",
+            "c9/59/ff8a75123ca81c1e02831483bdab.black",
+            "ce/8e/1107e19a71beb168c4133f415dea.black",
+            "d6/36/4f7fd442d0ded1ed975c5131a5a7.black",
+            "de/16/8f5208d44b701dd9e7e7b5245d08.black",
+            "df/ee/163c88d58870c7ff1e4a5377d17c.black",
+            "eb/ce/f6c680a75859b4b51e819652ff23.black",
+            "f5/c3/a3430806d58e7326c185844478cb.black",
+            "fd/1d/a479fb9451e9a1823d4a60822908.black",
+            "ff/67/62b331a3e94507a5759d1f9bcb8a.black"
+          ]
+        }
+      }
+    }
+  ],
+  "metrics": {
+    "0waf": {
+      "detection": {
+        "status": "measured",
+        "value": 0.9680851063829787,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "false_positive_rate": {
+        "status": "measured",
+        "value": 0.0,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "accuracy": {
+        "status": "measured",
+        "value": 0.999380110399386,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "rps": {
+        "status": "measured",
+        "value": 11266.351920983427,
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "latency_ms": {
+        "status": "measured",
+        "value": {
+          "mean": 5.051263710537991,
+          "p50": 3.656544,
+          "p95": 10.272107,
+          "p99": 26.848987
+        },
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "rss_kib": {
+        "status": "measured",
+        "value": 223436.8,
+        "containers": [
+          "waf-bench-0waf-71063e2367"
+        ],
+        "method": "peak sum of docker stats MemUsage sampled during the replay"
+      }
+    },
+    "safeline": {
+      "detection": {
+        "status": "measured",
+        "value": 0.7735562310030395,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "false_positive_rate": {
+        "status": "measured",
+        "value": 0.0002107227791324242,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "accuracy": {
+        "status": "measured",
+        "value": 0.9953951058240104,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "rps": {
+        "status": "measured",
+        "value": 2581.190421180007,
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "latency_ms": {
+        "status": "measured",
+        "value": {
+          "mean": 24.701081500917596,
+          "p50": 22.516731,
+          "p95": 37.880156,
+          "p99": 55.089069
+        },
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "rss_kib": {
+        "status": "measured",
+        "value": 1032704.0,
+        "containers": [
+          "safeline-tengine",
+          "safeline-detector"
+        ],
+        "method": "peak sum of docker stats MemUsage sampled during the replay"
+      }
+    },
+    "baota-aawaf": {
+      "detection": {
+        "status": "measured",
+        "value": 0.790273556231003,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "false_positive_rate": {
+        "status": "measured",
+        "value": 0.0007525813540443722,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "accuracy": {
+        "status": "measured",
+        "value": 0.9951884759571391,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "rps": {
+        "status": "measured",
+        "value": 4871.258557727292,
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "latency_ms": {
+        "status": "measured",
+        "value": {
+          "mean": 12.900937063293012,
+          "p50": 5.940052,
+          "p95": 39.482395,
+          "p99": 153.726351
+        },
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "rss_kib": {
+        "status": "measured",
+        "value": 495718.4,
+        "containers": [
+          "waf-bench-aawaf-openresty-a55bf6d1"
+        ],
+        "method": "peak sum of docker stats MemUsage sampled during the replay"
+      }
+    },
+    "nginx-modsecurity": {
+      "detection": {
+        "status": "measured",
+        "value": 0.7826747720364742,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "false_positive_rate": {
+        "status": "measured",
+        "value": 0.14831873325506487,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "accuracy": {
+        "status": "measured",
+        "value": 0.8503409392803377,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "rps": {
+        "status": "measured",
+        "value": 3202.647414157078,
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "latency_ms": {
+        "status": "measured",
+        "value": {
+          "mean": 19.83989693369022,
+          "p50": 16.100426,
+          "p95": 40.062111,
+          "p99": 90.307669
+        },
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "rss_kib": {
+        "status": "measured",
+        "value": 105472.0,
+        "containers": [
+          "waf-bench-modsecurity-db782c0109"
+        ],
+        "method": "peak sum of docker stats MemUsage sampled during the replay"
+      }
+    }
+  },
+  "synthetic": {
+    "runId": "2026-12-22-four-target-synthetic",
+    "date": "2026-12-22",
+    "command": "waf-bench four-target live runner (synthetic GET + POST bodies, client_body_buffer_size=20m, client_header_buffer_size=8k, large_client_header_buffers=4 64k, concurrency 64, 8 workers, 2s warmup, 10s per scenario)",
+    "concurrency": 64,
+    "warmup": "2s",
+    "duration": "10s",
+    "environment": {
+      "host": "debian",
+      "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+      "cpu_count": 24,
+      "memory": "21.5 GiB",
+      "memory_total_kib": 22542000,
+      "kernel": "6.18.33.1-microsoft-standard-WSL2",
+      "docker": "29.5.3",
+      "cpuset": "0-23",
+      "origin": "self-hosted-workstation",
+      "upstream": "disposable Go HTTP upstream on loopback/host address (upstream/)",
+      "os": "Linux 6.18.33.1-microsoft-standard-WSL2 x86_64",
+      "architecture": "x86_64",
+      "python_version": "3.13.5"
+    },
+    "scenarios": {
+      "benign_get": {
+        "0waf": {
+          "requests_per_sec": 57008.739871751575,
+          "elapsed_seconds": 10.000712194,
+          "total_requests": 570128,
+          "completed_requests": 570128,
+          "error_count": 0,
+          "status_counts": {
+            "200": 570128
+          },
+          "latency_ms": {
+            "mean": 1.1095223112458956,
+            "p50": 0.963619,
+            "p95": 2.339573,
+            "p99": 3.403875
+          },
+          "attempts_per_sec": 57008.739871751575
+        },
+        "safeline": {
+          "requests_per_sec": 5214.712705361738,
+          "elapsed_seconds": 10.008796831,
+          "total_requests": 52193,
+          "completed_requests": 52193,
+          "error_count": 0,
+          "status_counts": {
+            "200": 52193
+          },
+          "latency_ms": {
+            "mean": 12.26027129756864,
+            "p50": 12.087867,
+            "p95": 15.063697,
+            "p99": 16.734722
+          },
+          "attempts_per_sec": 5214.712705361738
+        },
+        "aawaf": {
+          "requests_per_sec": 34188.84694287799,
+          "elapsed_seconds": 10.0029112,
+          "total_requests": 341988,
+          "completed_requests": 341988,
+          "error_count": 0,
+          "status_counts": {
+            "200": 341988
+          },
+          "latency_ms": {
+            "mean": 1.8584449029849002,
+            "p50": 1.533695,
+            "p95": 4.477384,
+            "p99": 6.076028
+          },
+          "attempts_per_sec": 34188.84694287799
+        },
+        "modsecurity": {
+          "requests_per_sec": 6539.478862116334,
+          "elapsed_seconds": 10.008595697,
+          "total_requests": 65451,
+          "completed_requests": 65451,
+          "error_count": 0,
+          "status_counts": {
+            "200": 65451
+          },
+          "latency_ms": {
+            "mean": 9.77466961131228,
+            "p50": 9.852419,
+            "p95": 15.80801,
+            "p99": 18.118595
+          },
+          "attempts_per_sec": 6539.478862116334
+        }
+      },
+      "attack_get": {
+        "0waf": {
+          "requests_per_sec": 59172.84786241237,
+          "elapsed_seconds": 10.001242485,
+          "total_requests": 591802,
+          "completed_requests": 591802,
+          "error_count": 0,
+          "status_counts": {
+            "403": 591802
+          },
+          "latency_ms": {
+            "mean": 1.069782452697017,
+            "p50": 0.96994,
+            "p95": 2.234475,
+            "p99": 3.18488
+          },
+          "attempts_per_sec": 59172.84786241237
+        },
+        "safeline": {
+          "requests_per_sec": 6686.238063774238,
+          "elapsed_seconds": 10.012057507,
+          "total_requests": 66943,
+          "completed_requests": 66943,
+          "error_count": 0,
+          "status_counts": {
+            "403": 66943
+          },
+          "latency_ms": {
+            "mean": 9.556881964671437,
+            "p50": 9.184216,
+            "p95": 13.966547,
+            "p99": 18.051876
+          },
+          "attempts_per_sec": 6686.238063774238
+        },
+        "aawaf": {
+          "requests_per_sec": 14069.490307210815,
+          "elapsed_seconds": 10.006545861,
+          "total_requests": 140787,
+          "completed_requests": 140787,
+          "error_count": 0,
+          "status_counts": {
+            "403": 140787
+          },
+          "latency_ms": {
+            "mean": 4.5387578323140625,
+            "p50": 4.235308,
+            "p95": 8.312224,
+            "p99": 10.850389
+          },
+          "attempts_per_sec": 14069.490307210815
+        },
+        "modsecurity": {
+          "requests_per_sec": 5273.044846748158,
+          "elapsed_seconds": 10.040878001,
+          "total_requests": 52946,
+          "completed_requests": 52946,
+          "error_count": 0,
+          "status_counts": {
+            "403": 52946
+          },
+          "latency_ms": {
+            "mean": 12.104721503059721,
+            "p50": 10.303823,
+            "p95": 19.042996,
+            "p99": 40.774577
+          },
+          "attempts_per_sec": 5273.044846748158
+        }
+      },
+      "body_4k_allow": {
+        "0waf": {
+          "requests_per_sec": 24178.066211711255,
+          "elapsed_seconds": 10.001833806,
+          "total_requests": 241825,
+          "completed_requests": 241825,
+          "error_count": 0,
+          "status_counts": {
+            "200": 241825
+          },
+          "latency_ms": {
+            "mean": 2.6358504824480513,
+            "p50": 2.607352,
+            "p95": 3.985469,
+            "p99": 4.90364
+          },
+          "attempts_per_sec": 24178.066211711255
+        },
+        "safeline": {
+          "requests_per_sec": 3106.652713912749,
+          "elapsed_seconds": 10.013993473,
+          "total_requests": 31110,
+          "completed_requests": 31110,
+          "error_count": 0,
+          "status_counts": {
+            "200": 31110
+          },
+          "latency_ms": {
+            "mean": 20.572520578463518,
+            "p50": 20.135095,
+            "p95": 25.686287,
+            "p99": 29.241392
+          },
+          "attempts_per_sec": 3106.652713912749
+        },
+        "aawaf": {
+          "requests_per_sec": 14366.101245011107,
+          "elapsed_seconds": 10.003757982,
+          "total_requests": 143715,
+          "completed_requests": 143715,
+          "error_count": 0,
+          "status_counts": {
+            "200": 143715
+          },
+          "latency_ms": {
+            "mean": 4.4456432367741705,
+            "p50": 3.385296,
+            "p95": 9.136356,
+            "p99": 10.774949
+          },
+          "attempts_per_sec": 14366.101245011107
+        },
+        "modsecurity": {
+          "requests_per_sec": 1692.8111804760756,
+          "elapsed_seconds": 10.01529302,
+          "total_requests": 16954,
+          "completed_requests": 16954,
+          "error_count": 0,
+          "status_counts": {
+            "200": 16954
+          },
+          "latency_ms": {
+            "mean": 37.763025341866225,
+            "p50": 30.884695,
+            "p95": 79.212511,
+            "p99": 160.823387
+          },
+          "attempts_per_sec": 1692.8111804760756
+        }
+      },
+      "body_64k_allow": {
+        "0waf": {
+          "requests_per_sec": 3545.147501373838,
+          "elapsed_seconds": 10.01171319,
+          "total_requests": 35493,
+          "completed_requests": 35493,
+          "error_count": 0,
+          "status_counts": {
+            "200": 35493
+          },
+          "latency_ms": {
+            "mean": 18.029319429155045,
+            "p50": 16.991049,
+            "p95": 31.643528,
+            "p99": 37.605105
+          },
+          "attempts_per_sec": 3545.147501373838
+        },
+        "safeline": {
+          "requests_per_sec": 599.1593695626623,
+          "elapsed_seconds": 10.0590933,
+          "total_requests": 6027,
+          "completed_requests": 6027,
+          "error_count": 0,
+          "status_counts": {
+            "200": 6027
+          },
+          "latency_ms": {
+            "mean": 106.60062642210055,
+            "p50": 105.945733,
+            "p95": 128.366512,
+            "p99": 142.344534
+          },
+          "attempts_per_sec": 599.1593695626623
+        },
+        "aawaf": {
+          "requests_per_sec": 1861.025514417541,
+          "elapsed_seconds": 10.042849953,
+          "total_requests": 18690,
+          "completed_requests": 18690,
+          "error_count": 0,
+          "status_counts": {
+            "200": 18690
+          },
+          "latency_ms": {
+            "mean": 34.30239807833066,
+            "p50": 30.27433,
+            "p95": 64.751529,
+            "p99": 72.216625
+          },
+          "attempts_per_sec": 1861.025514417541
+        },
+        "modsecurity": {
+          "requests_per_sec": 310.81251501295293,
+          "elapsed_seconds": 10.250552491,
+          "total_requests": 3186,
+          "completed_requests": 3186,
+          "error_count": 0,
+          "status_counts": {
+            "200": 3186
+          },
+          "latency_ms": {
+            "mean": 203.31584771939737,
+            "p50": 172.489058,
+            "p95": 417.032816,
+            "p99": 464.208162
+          },
+          "attempts_per_sec": 310.81251501295293
+        }
+      },
+      "body_1m_allow": {
+        "0waf": {
+          "requests_per_sec": 194.32883495187934,
+          "elapsed_seconds": 10.240374263,
+          "total_requests": 1990,
+          "completed_requests": 1990,
+          "error_count": 0,
+          "status_counts": {
+            "200": 1990
+          },
+          "latency_ms": {
+            "mean": 325.3396731698492,
+            "p50": 329.096291,
+            "p95": 445.644597,
+            "p99": 522.247922
+          },
+          "attempts_per_sec": 194.32883495187934
+        },
+        "safeline": {
+          "requests_per_sec": 42.1663972080079,
+          "elapsed_seconds": 11.193747421,
+          "total_requests": 472,
+          "completed_requests": 472,
+          "error_count": 0,
+          "status_counts": {
+            "200": 472
+          },
+          "latency_ms": {
+            "mean": 1452.6098994766949,
+            "p50": 1528.492812,
+            "p95": 1722.208254,
+            "p99": 1816.693991
+          },
+          "attempts_per_sec": 42.1663972080079
+        },
+        "aawaf": {
+          "requests_per_sec": 117.08799237598177,
+          "elapsed_seconds": 10.342648938,
+          "total_requests": 1211,
+          "completed_requests": 1211,
+          "error_count": 0,
+          "status_counts": {
+            "200": 1211
+          },
+          "latency_ms": {
+            "mean": 536.5197789512799,
+            "p50": 389.876652,
+            "p95": 1506.033731,
+            "p99": 2585.365803
+          },
+          "attempts_per_sec": 117.08799237598177
+        },
+        "modsecurity": {
+          "requests_per_sec": 17.291597474776694,
+          "elapsed_seconds": 13.243426487,
+          "total_requests": 229,
+          "completed_requests": 229,
+          "error_count": 0,
+          "status_counts": {
+            "200": 229
+          },
+          "latency_ms": {
+            "mean": 3269.9349090742357,
+            "p50": 2957.234028,
+            "p95": 5882.064248,
+            "p99": 9175.406988
+          },
+          "attempts_per_sec": 17.291597474776694
+        }
+      }
+    },
+    "peak_rss_kib": {
+      "0waf": 319590.4,
+      "safeline": 1407180.8,
+      "aawaf": 1408237.568,
+      "modsecurity": 568422.4
+    },
+    "worker_processes": {
+      "0waf": 8,
+      "safeline": 8,
+      "aawaf": 8,
+      "modsecurity": 8
+    },
+    "rawResults": {
+      "0waf": "559fb3bf873ebc4ffedb9c5b53d50c3f36d51a84bde90598d056fda220930cc8",
+      "safeline": "8b50f922fafc2a90eb3f8c44631b4c695220e02080c5555e237f5a73965c5a41",
+      "aawaf": "f47e15c97ca33d0ca358ae2d623a6b0c9bacf21297561ae56cd9e79b5cc6ca08",
+      "modsecurity": "e1c54632e65bfce076dbd87ba3507096dbd5a0d5d9d83970f12b17a75d0c111b"
+    },
+    "notes": [
+      "Controlled synthetic keep-alive HTTP requests against a disposable loopback or host-network Go upstream on one workstation.",
+      "benign_get sends GET / (expects 200) and attack_get sends GET /?id=1%27%20or%201=1-- (expects 403).",
+      "POST body scenarios send benign application/x-www-form-urlencoded bodies of 4 KiB, 64 KiB, and 1 MiB (expect 200).",
+      "All four targets are pinned to 8 worker processes and the observed counts are recorded in the report; client_body_buffer_size=20m, client_header_buffer_size=8k, and large_client_header_buffers 4 64k are normalized across targets.",
+      "0waf, aaWAF, and ModSecurity use an upstream keepalive pool of 128; SafeLine uses its packaged detector/upstream path.",
+      "Peak RSS sums Docker MemUsage for the WAF data-plane containers listed in the BlazeHTTP report across all synthetic scenarios; aaWAF MySQL is excluded.",
+      "ModSecurity benchmark env overrides MODSEC_REQ_BODY_NOFILES_LIMIT=2097152 so the 1 MiB POST body is inspected instead of rejected at the 128 KiB image default."
+    ],
+    "sha256": "8050d7d946b28a4ea50abf03d8f22b642001805f4859f0621b17e9b721bc21ed"
+  },
+  "provenance": {
+    "tool": "waf-bench four-target live runner",
+    "tool_version": "0.1.3",
+    "command": [
+      "python3",
+      "scripts/bench-four-targets.py",
+      "--concurrency",
+      "64",
+      "--runs",
+      "1",
+      "--warmup",
+      "0",
+      "--timeout",
+      "30s",
+      "--nginx-workers",
+      "8",
+      "--synthetic-concurrency",
+      "64",
+      "--synthetic-warmup",
+      "2s",
+      "--synthetic-duration",
+      "10s",
+      "--synthetic-timeout",
+      "60s"
+    ],
+    "inputs": [
+      {
+        "kind": "dataset",
+        "name": "BlazeHTTP",
+        "source": "https://github.com/chaitin/blazehttp",
+        "sha256": "583643f1d750e8d25efe188a192899be26fa3373d714f8b6702d287f99efc291"
+      },
+      {
+        "kind": "rules",
+        "name": "external rules catalog",
+        "source": "0waf official clean-room baseline catalog (101 rules, Apache-2.0)",
+        "sha256": "2a5eebbb24f92585e36b5fa4159df2a15e270719e66151284f7636266e62df7e"
+      },
+      {
+        "kind": "tool",
+        "name": "waf-bench BlazeHTTP replay binary",
+        "reference": "go build ./replay",
+        "sha256": "2abef69cea57677a151657b86f3e67f2700e3978fe4842388f57bfe37d2148b5"
+      },
+      {
+        "kind": "tool",
+        "name": "waf-bench disposable upstream binary",
+        "reference": "go build ./upstream",
+        "sha256": "ac764879f30b1e12c8b5ae20adf9b3f5783aa728c909a2eda8b99ac03ddb6eba"
+      },
+      {
+        "kind": "tool",
+        "name": "waf-bench loadgen binary",
+        "reference": "go build ./loadgen",
+        "sha256": "58c7e0bab00846a4db12eabcf8d1d32ee97b1662fc80fa32204221796ab5d032"
+      },
+      {
+        "kind": "raw_result",
+        "name": "0waf BlazeHTTP replay summary",
+        "reference": "raw-results/0waf.json",
+        "sha256": "0b9527ada42f26457a8b0fbb5c7fb8ff37cd3456fa333f076f95e6ca20e1efd9"
+      },
+      {
+        "kind": "raw_result",
+        "name": "0waf synthetic scenario results",
+        "reference": "raw-results/0waf-synthetic.json",
+        "sha256": "559fb3bf873ebc4ffedb9c5b53d50c3f36d51a84bde90598d056fda220930cc8"
+      },
+      {
+        "kind": "raw_result",
+        "name": "safeline BlazeHTTP replay summary",
+        "reference": "raw-results/safeline.json",
+        "sha256": "dae0109e86fc820d7283eade4efde88bf045c1c13f7e1ded72304830973b7967"
+      },
+      {
+        "kind": "raw_result",
+        "name": "safeline synthetic scenario results",
+        "reference": "raw-results/safeline-synthetic.json",
+        "sha256": "8b50f922fafc2a90eb3f8c44631b4c695220e02080c5555e237f5a73965c5a41"
+      },
+      {
+        "kind": "raw_result",
+        "name": "baota-aawaf BlazeHTTP replay summary",
+        "reference": "raw-results/baota-aawaf.json",
+        "sha256": "73ca88df47dc99a3edf36b222ffd0deaa3f60423c10828fe9ba63dafcb0ac9dc"
+      },
+      {
+        "kind": "raw_result",
+        "name": "baota-aawaf synthetic scenario results",
+        "reference": "raw-results/baota-aawaf-synthetic.json",
+        "sha256": "f47e15c97ca33d0ca358ae2d623a6b0c9bacf21297561ae56cd9e79b5cc6ca08"
+      },
+      {
+        "kind": "raw_result",
+        "name": "nginx-modsecurity BlazeHTTP replay summary",
+        "reference": "raw-results/nginx-modsecurity.json",
+        "sha256": "c35b7b36e115248d147f2c5f3ecb34db58a3be4aa40f489741769eb17792e681"
+      },
+      {
+        "kind": "raw_result",
+        "name": "nginx-modsecurity synthetic scenario results",
+        "reference": "raw-results/nginx-modsecurity-synthetic.json",
+        "sha256": "e1c54632e65bfce076dbd87ba3507096dbd5a0d5d9d83970f12b17a75d0c111b"
+      }
+    ],
+    "scenario": {
+      "dataset_version": "v0.3.0",
+      "mode": "keepalive_full_corpus",
+      "concurrency": 64,
+      "measured_runs": 1,
+      "warmup_runs": 0,
+      "timeout": "30s",
+      "nginx_workers": 8,
+      "client_body_buffer_size": "20m",
+      "client_header_buffer_size": "8k",
+      "large_client_header_buffers": "4 64k",
+      "upstream_keepalive": 128,
+      "upstream_keepalive_targets": [
+        "0waf",
+        "baota-aawaf",
+        "nginx-modsecurity"
+      ],
+      "modsecurity_req_body_nofiles_limit": "2097152",
+      "observed_worker_processes": {
+        "0waf": 8,
+        "safeline": 8,
+        "baota-aawaf": 8,
+        "nginx-modsecurity": 8
+      },
+      "primary_metrics": "BlazeHTTP full scope, conservative basis: HTTP 403 is a WAF block; unresolved requests count as non-blocks",
+      "effective_scope": "full scope minus raw corpus samples excluded by the replay tool (missing_body_framing or url_fragment)",
+      "rps_and_latency": "full-corpus keep-alive replay summary (RPS = completed valid responses / elapsed wall time)",
+      "rss": "peak sum of docker stats MemUsage for the listed WAF containers sampled at least once per second during replay",
+      "rss_containers": {
+        "0waf": [
+          "waf-bench-0waf-71063e2367"
+        ],
+        "safeline": [
+          "safeline-tengine",
+          "safeline-detector"
+        ],
+        "baota-aawaf": [
+          "waf-bench-aawaf-openresty-a55bf6d1"
+        ],
+        "nginx-modsecurity": [
+          "waf-bench-modsecurity-db782c0109"
+        ]
+      }
+    }
+  },
+  "hashes": {
+    "ruleset": "2a5eebbb24f92585e36b5fa4159df2a15e270719e66151284f7636266e62df7e",
+    "datasets": [
+      {
+        "name": "BlazeHTTP",
+        "sha256": "583643f1d750e8d25efe188a192899be26fa3373d714f8b6702d287f99efc291"
+      }
+    ],
+    "raw_results": [
+      {
+        "path": "raw-results/0waf.json",
+        "sha256": "0b9527ada42f26457a8b0fbb5c7fb8ff37cd3456fa333f076f95e6ca20e1efd9"
+      },
+      {
+        "path": "raw-results/0waf-synthetic.json",
+        "sha256": "559fb3bf873ebc4ffedb9c5b53d50c3f36d51a84bde90598d056fda220930cc8"
+      },
+      {
+        "path": "raw-results/safeline.json",
+        "sha256": "dae0109e86fc820d7283eade4efde88bf045c1c13f7e1ded72304830973b7967"
+      },
+      {
+        "path": "raw-results/safeline-synthetic.json",
+        "sha256": "8b50f922fafc2a90eb3f8c44631b4c695220e02080c5555e237f5a73965c5a41"
+      },
+      {
+        "path": "raw-results/baota-aawaf.json",
+        "sha256": "73ca88df47dc99a3edf36b222ffd0deaa3f60423c10828fe9ba63dafcb0ac9dc"
+      },
+      {
+        "path": "raw-results/baota-aawaf-synthetic.json",
+        "sha256": "f47e15c97ca33d0ca358ae2d623a6b0c9bacf21297561ae56cd9e79b5cc6ca08"
+      },
+      {
+        "path": "raw-results/nginx-modsecurity.json",
+        "sha256": "c35b7b36e115248d147f2c5f3ecb34db58a3be4aa40f489741769eb17792e681"
+      },
+      {
+        "path": "raw-results/nginx-modsecurity-synthetic.json",
+        "sha256": "e1c54632e65bfce076dbd87ba3507096dbd5a0d5d9d83970f12b17a75d0c111b"
+      }
+    ]
+  },
+  "schema_version": 1,
+  "kind": "waf-bench-report",
+  "complete": true,
+  "status": "complete",
+  "completeness": {
+    "required_targets": [
+      "0waf",
+      "safeline",
+      "baota-aawaf",
+      "nginx-modsecurity"
+    ],
+    "present_targets": [
+      "0waf",
+      "safeline",
+      "baota-aawaf",
+      "nginx-modsecurity"
+    ],
+    "missing_targets": [],
+    "missing_evidence": [],
+    "missing_metrics": [],
+    "complete": true
+  },
+  "native_nginx": {
+    "product": "Nginx",
+    "version": "1.30.6",
+    "digest": "sha256:42c68eab6f7e22611786a9fe1d1c019e275c50185bd54b8f75dc2b9184322703",
+    "digest_kind": "repo_digest",
+    "image": {
+      "ref": "nginx:1.30.6",
+      "image_id": "sha256:53d8f012a1a7659f355c0930b4c8c8768a17a9f44a1d38d4fd7276a5096fcccd",
+      "repo_digest": "sha256:42c68eab6f7e22611786a9fe1d1c019e275c50185bd54b8f75dc2b9184322703",
+      "digest": "sha256:42c68eab6f7e22611786a9fe1d1c019e275c50185bd54b8f75dc2b9184322703",
+      "digest_kind": "repo_digest",
+      "repo_digests": [
+        "nginx@sha256:42c68eab6f7e22611786a9fe1d1c019e275c50185bd54b8f75dc2b9184322703"
+      ],
+      "repo_tags": [
+        "nginx:1.30.6"
+      ],
+      "architecture": "amd64",
+      "os": "linux",
+      "created": "2026-11-05T07:18:05.054295124Z",
+      "size_bytes": 162565007,
+      "version": "1.30.6"
+    },
+    "source": {
+      "kind": "docker-image",
+      "reference": "nginx:1.30.6",
+      "url": null,
+      "override": null,
+      "latest": false,
+      "resolved_at": "2026-12-22T13:44:19Z"
+    },
+    "resolved_at": "2026-12-22T13:44:19Z",
+    "version_evidence": [
+      "probe:nginx -v=nginx/1.30.6"
+    ],
+    "worker_processes": 8,
+    "observed_worker_processes": 8,
+    "metrics": {
+      "detection": {
+        "status": "measured",
+        "value": 0.0,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "false_positive_rate": {
+        "status": "measured",
+        "value": 0.0,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "accuracy": {
+        "status": "measured",
+        "value": 0.9805767925140951,
+        "scope": "full",
+        "basis": "conservative"
+      },
+      "rps": {
+        "status": "measured",
+        "value": 47037.85098208754,
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "latency_ms": {
+        "status": "measured",
+        "value": {
+          "mean": 1.20645598601047,
+          "p50": 0.845322,
+          "p95": 3.203906,
+          "p99": 4.696721
+        },
+        "scenario": "BlazeHTTP full-corpus keep-alive replay"
+      },
+      "rss_kib": {
+        "status": "measured",
+        "value": 13875.2,
+        "containers": [
+          "waf-bench-native-nginx-0a9884a301"
+        ],
+        "method": "peak sum of docker stats MemUsage sampled during the replay"
+      }
+    },
+    "synthetic": {
+      "runId": "2026-12-22-native-nginx-synthetic",
+      "date": "2026-12-22",
+      "command": "waf-bench Native Nginx baseline via loadgen (GET + POST bodies, client_body_buffer_size=20m, client_header_buffer_size=8k, concurrency 64, 8 workers, 2s warmup, 10s per scenario)",
+      "concurrency": 64,
+      "warmup": "2s",
+      "duration": "10s",
+      "environment": {
+        "host": "debian",
+        "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+        "cpu_count": 24,
+        "memory": "21.5 GiB",
+        "memory_total_kib": 22542000,
+        "kernel": "6.18.33.1-microsoft-standard-WSL2",
+        "docker": "29.5.3",
+        "cpuset": "0-23",
+        "origin": "self-hosted-workstation",
+        "upstream": "disposable Go HTTP upstream on loopback (upstream/)",
+        "os": "Linux 6.18.33.1-microsoft-standard-WSL2 x86_64",
+        "architecture": "x86_64",
+        "python_version": "3.13.5"
+      },
+      "scenarios": {
+        "benign_get": {
+          "requests_per_sec": 74060.42208006271,
+          "elapsed_seconds": 10.000753158,
+          "total_requests": 740660,
+          "completed_requests": 740660,
+          "error_count": 0,
+          "status_counts": {
+            "200": 740660
+          },
+          "latency_ms": {
+            "mean": 0.8532828304309669,
+            "p50": 0.701593,
+            "p95": 2.022608,
+            "p99": 3.159147
+          },
+          "attempts_per_sec": 74060.42208006271
+        },
+        "attack_get": {
+          "requests_per_sec": 73929.03833436895,
+          "elapsed_seconds": 10.000617033,
+          "total_requests": 739336,
+          "completed_requests": 739336,
+          "error_count": 0,
+          "status_counts": {
+            "200": 739336
+          },
+          "latency_ms": {
+            "mean": 0.8541725660903838,
+            "p50": 0.707644,
+            "p95": 2.005378,
+            "p99": 3.073117
+          },
+          "attempts_per_sec": 73929.03833436895
+        },
+        "body_4k_allow": {
+          "requests_per_sec": 60723.029812367255,
+          "elapsed_seconds": 10.001559571,
+          "total_requests": 607325,
+          "completed_requests": 607325,
+          "error_count": 0,
+          "status_counts": {
+            "200": 607325
+          },
+          "latency_ms": {
+            "mean": 1.0387562597950026,
+            "p50": 0.848401,
+            "p95": 2.500062,
+            "p99": 3.827461
+          },
+          "attempts_per_sec": 60723.029812367255
+        },
+        "body_64k_allow": {
+          "requests_per_sec": 28409.77003271938,
+          "elapsed_seconds": 10.001735307,
+          "total_requests": 284147,
+          "completed_requests": 284147,
+          "error_count": 0,
+          "status_counts": {
+            "200": 284147
+          },
+          "latency_ms": {
+            "mean": 2.1679459742879565,
+            "p50": 1.84759,
+            "p95": 4.950299,
+            "p99": 6.820654
+          },
+          "attempts_per_sec": 28409.77003271938
+        },
+        "body_1m_allow": {
+          "requests_per_sec": 3054.455021425279,
+          "elapsed_seconds": 10.009968975,
+          "total_requests": 30575,
+          "completed_requests": 30575,
+          "error_count": 0,
+          "status_counts": {
+            "200": 30575
+          },
+          "latency_ms": {
+            "mean": 20.895684299427636,
+            "p50": 20.036484,
+            "p95": 34.000064,
+            "p99": 38.99646
+          },
+          "attempts_per_sec": 3054.455021425279
+        }
+      },
+      "peak_rss_kib": 93440.0,
+      "worker_processes": 8,
+      "notes": [
+        "Native Nginx has no WAF; every request is proxied to the disposable upstream.",
+        "Benign GET and all POST body scenarios expect HTTP 200; the SQLi GET also expects HTTP 200 because no WAF blocks it.",
+        "Nginx worker_processes, client_body_buffer_size=20m, client_header_buffer_size=8k, and large_client_header_buffers 4 64k are pinned explicitly; the observed worker count is recorded in the report summary."
+      ]
+    },
+    "raw_results": {
+      "blazehttp": "82517fdc5f4c0f7c75f66a780b7ebda72176e93be5b2f1fb438c6791d855e37f",
+      "synthetic": "79e75d7c8125f2eafb356dc29c121e8b5181bd23668ac273939f6ad5f48193ad"
+    },
+    "notes": [
+      "Native Nginx is a no-WAF reference baseline; all HTTP requests are proxied to the disposable upstream.",
+      "BlazeHTTP full-scope metrics treat HTTP 403 as blocked; Nginx returns no 403 blocks, so detection is 0% and attacks pass through.",
+      "Nginx worker_processes is pinned explicitly and verified with docker top; client_body_buffer_size=20m, client_header_buffer_size=8k, and large_client_header_buffers 4 64k match the benchmark profile.",
+      "The aaWAF/SafeLine/ModSecurity-specific benchmark profiles do not apply to this baseline."
+    ]
+  }
+}
