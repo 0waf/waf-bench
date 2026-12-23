@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+ZERO_WAF_MODULE = "github.com/0waf/" + "0waf"
 
 TEXT_FILES = (
     "README.md",
@@ -64,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     go_commands = []
     if not args.skip_go:
         go_commands = [
-            ["go", "get", f"github.com/0waf/0waf@{args.zero_waf_version}"],
+            ["go", "get", f"{ZERO_WAF_MODULE}@{args.zero_waf_version}"],
             ["go", "mod", "tidy"],
         ]
     env = dict(os.environ)
