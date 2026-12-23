@@ -2,7 +2,7 @@ module github.com/0waf/waf-bench
 
 go 1.26.0
 
-require github.com/0waf/0waf v0.1.7
+require github.com/0waf/0waf v0.1.8
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
