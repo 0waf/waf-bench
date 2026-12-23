@@ -22,7 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from harness.release_check import check_summary  # noqa: E402
+from harness.release_check import (  # noqa: E402
+    check_summary,
+    compare_with_baseline,
+    find_previous_summary,
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -48,6 +52,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--refresh-cache", action="store_true")
     parser.add_argument("--skip-native", action="store_true")
     parser.add_argument("--min-detection", type=float, default=0.01)
+    parser.add_argument("--max-deviation", type=float, default=0.35)
+    parser.add_argument("--allow-deviation", action="store_true",
+                        help="warn instead of failing when target metrics deviate sharply from the previous report")
+    parser.add_argument("--baseline-report", default="",
+                        help="path to a previous report summary.json (default: latest complete report)")
+    parser.add_argument("--prewarm-cache", action="store_true",
+                        help="resolve the pinned SafeLine compose file when the local cache is missing")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if not args.zero_waf_image:
@@ -80,8 +91,8 @@ def sha256_file(path: Path) -> str:
 
 
 def run_command(label: str, command: list[str], env: dict[str, str], dry_run: bool) -> None:
-    print(f"==> {label}")
-    print(f"    {shlex.join(command)}")
+    print(f"==> {label}", flush=True)
+    print(f"    {shlex.join(command)}", flush=True)
     if dry_run:
         return
     subprocess.run(command, cwd=ROOT, env=env, check=True)
@@ -108,10 +119,20 @@ def main(argv: list[str] | None = None) -> int:
     if not rules.is_file():
         print(f"bench-release: rules file not found: {rules}", file=sys.stderr)
         return 2
+    if not compose_path.is_file() and args.prewarm_cache and not args.dry_run:
+        run_command(
+            "prewarm SafeLine compose cache",
+            [sys.executable, str(ROOT / "scripts/targetctl.py"), "resolve", "safeline"],
+            dict(os.environ),
+            False,
+        )
     if not compose_path.is_file():
         print(
             f"bench-release: pinned SafeLine compose file not found: {compose_path}\n"
-            "Fetch/cache it once (for example via targetctl resolve safeline) before running a release benchmark.",
+            "Warm the cache once before a release benchmark, then pin its SHA-256:\n"
+            "  python3 scripts/targetctl.py resolve safeline\n"
+            "  sha256sum .data/cache/safeline/compose.yaml\n"
+            "Or re-run with --prewarm-cache to perform the first step automatically.",
             file=sys.stderr,
         )
         return 2
@@ -174,6 +195,35 @@ def main(argv: list[str] | None = None) -> int:
         print(f"report kept for inspection at {output_dir}", file=sys.stderr)
         return 1
 
+    baseline_doc = None
+    baseline_path = Path(args.baseline_report) if args.baseline_report else None
+    if baseline_path:
+        if not baseline_path.is_file():
+            print(f"bench-release: baseline report not found: {baseline_path}", file=sys.stderr)
+            return 2
+        baseline_doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+    else:
+        found = find_previous_summary(ROOT / "reports", exclude_dir=output_dir)
+        if found:
+            baseline_path, baseline_doc = found
+    if baseline_doc is not None:
+        deviations = compare_with_baseline(summary, baseline_doc, max_deviation=args.max_deviation)
+        print(f"deviation baseline: {baseline_path}", flush=True)
+        if deviations:
+            if args.allow_deviation:
+                print("bench-release: WARNING metric deviation vs baseline (allowed by --allow-deviation):", flush=True)
+            else:
+                print("bench-release: metric deviation gate FAILED vs baseline:", file=sys.stderr)
+            for issue in deviations:
+                print(f"  - {issue}", file=sys.stderr if not args.allow_deviation else sys.stdout)
+            if not args.allow_deviation:
+                print(
+                    "Review the report or re-run with --allow-deviation if the change is intentional; "
+                    f"report kept for inspection at {output_dir}",
+                    file=sys.stderr,
+                )
+                return 1
+
     files = {}
     for name in ("summary.json", "report.md", "manifest.json", "site-entry.json"):
         path = output_dir / name
@@ -217,9 +267,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     manifest_path = manifest_dir / f"{args.run_id}.json"
     manifest_path.write_text(json.dumps(release_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"release benchmark complete: {args.run_id}")
-    print(f"manifest: {manifest_path}")
-    print(json.dumps(release_manifest, ensure_ascii=False, indent=2))
+    print(f"release benchmark complete: {args.run_id}", flush=True)
+    print(f"manifest: {manifest_path}", flush=True)
+    print(json.dumps(release_manifest, ensure_ascii=False, indent=2), flush=True)
     return 0
 
 

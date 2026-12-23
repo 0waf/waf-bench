@@ -154,7 +154,12 @@ non-zero detection/valid FP/RPS (`--min-detection`, default `0.01`), and writes
 `.data/manifests/<run-id>.json` with report hashes and target digests. Use
 `--refresh-cache` only when intentionally refreshing cached compose/packages,
 `--skip-native` only for non-release experiments, and `--dry-run` to inspect
-the exact commands.
+the exact commands. After validation, the wrapper also compares target
+metrics against the latest complete report by default (`--max-deviation 0.35`,
+or `--baseline-report PATH`) and fails on large relative deviations; pass
+`--allow-deviation` when a change is intentional. If the pinned SafeLine
+compose cache is absent, use `--prewarm-cache` to resolve it automatically or
+follow the printed `targetctl resolve safeline` hint.
 
 Dependency pins can be updated with:
 
