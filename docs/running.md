@@ -131,6 +131,40 @@ measurement, verify cleanup, and keep selected raw artifacts outside the
 repository. `scripts/bench-four-targets.py` below runs the full four-target
 comparison and assembles the unified report.
 
+## Release benchmark wrapper (recommended)
+
+For a formal release report, use the wrapper to run the four-target suite,
+attach the native Nginx baseline, validate the report, and reject anomalous
+values in one command:
+
+```sh
+bash scripts/fetch-blazehttp-corpus.sh   # once, when corpus is absent
+python3 scripts/bench-release.py \
+  --0waf-image 0waf/0waf:vX.Y.Z \
+  --rules /path/outside/repo/rules.json \
+  --rules-source "<official rules source and version>"
+```
+
+The wrapper defaults to a local cached SafeLine compose file
+(`.data/cache/safeline/compose.yaml`) and pins its SHA-256 automatically, passes
+`--use-cache`, sets the SafeLine TLS and ModSecurity 2 MiB body benchmark
+overrides, runs `scripts/bench-native-nginx.py` after the four-target run,
+executes `tools/validate_report.py`, checks all four WAF targets have measured
+non-zero detection/valid FP/RPS (`--min-detection`, default `0.01`), and writes
+`.data/manifests/<run-id>.json` with report hashes and target digests. Use
+`--refresh-cache` only when intentionally refreshing cached compose/packages,
+`--skip-native` only for non-release experiments, and `--dry-run` to inspect
+the exact commands.
+
+Dependency pins can be updated with:
+
+```sh
+python3 scripts/update-deps.py --0waf-version vX.Y.Z --libwaf-tools-version vX.Y.Z
+```
+
+This updates `go.mod`/`go.sum` and the documented defaults across harness,
+target manifests, docs, and CI; use `--dry-run` first.
+
 ## Full four-target live suite
 
 ```sh
