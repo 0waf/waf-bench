@@ -45,7 +45,7 @@ jobs:
             $GITHUB_WORKSPACE/0waf-src
           )
 
-          replace github.com/0waf/0waf v0.1.6 => $GITHUB_WORKSPACE/0waf-src
+          replace github.com/0waf/0waf v0.1.7 => $GITHUB_WORKSPACE/0waf-src
           EOF
 
       - name: Go test, vet, and build

@@ -345,7 +345,7 @@ class PackCheckToolTests(unittest.TestCase):
         message = str(raised.exception)
         self.assertIn("waf-pack-check is unavailable", message)
         self.assertIn("WAF_PACK_CHECK_BIN", message)
-        self.assertIn("0waf/libwaf-tools:v0.1.2", message)
+        self.assertIn("0waf/libwaf-tools:v0.1.3", message)
 
 
 class PackBuildTests(unittest.TestCase):

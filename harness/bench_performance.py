@@ -57,7 +57,7 @@ Environment overrides:
   LIBWAF_TOOLS_DIR      Directory containing waf-pack-check
   WAF_BENCH_LIBWAF_TOOLS_IMAGE
                         Tool image for extraction
-                        (default: 0waf/libwaf-tools:v0.1.2)
+                        (default: 0waf/libwaf-tools:v0.1.3)
   DURATION              per-scenario duration in seconds or Go duration (default: 3)
   CONCURRENCY           concurrent keep-alive connections (default: 8)
   NGINX_WORKERS         NGINX worker_processes value (default: 8; verified via /proc)

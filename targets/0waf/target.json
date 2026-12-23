@@ -39,7 +39,7 @@
   "tools": {
     "wafd_path": "/usr/local/bin/wafd",
     "waf_pack_check": {
-      "default_image": "0waf/libwaf-tools:v0.1.2",
+      "default_image": "0waf/libwaf-tools:v0.1.3",
       "image_override_env": "WAF_BENCH_LIBWAF_TOOLS_IMAGE",
       "path_in_image": "/usr/local/bin/waf-pack-check",
       "direct_env": "WAF_PACK_CHECK_BIN",
