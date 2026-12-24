@@ -132,10 +132,10 @@ lease rejects starting another target until `stop` or `cleanup`.
 ## Go module
 
 The Go module is `github.com/0waf/waf-bench` and pins the public
-`github.com/0waf/0waf v0.1.9` module. `banstate` imports
+`github.com/0waf/0waf v0.1.10` module. `banstate` imports
 `github.com/0waf/0waf/pkg/ban` and `github.com/0waf/0waf/pkg/banadmin`.
 
-The repository pins the published `github.com/0waf/0waf v0.1.9` module. For
+The repository pins the published `github.com/0waf/0waf v0.1.10` module. For
 local module development you may use a temporary `go.work` outside this
 repository that uses this checkout and a local 0waf checkout, plus a
 version-specific replace in that temporary workspace file. See
@@ -175,7 +175,7 @@ bundle:
 python3 scripts/bench-four-targets.py \
   --rules /path/to/rules.json \
   --rules-source "official rules catalog" \
-  --0waf-image 0waf/0waf:v0.1.9 \
+  --0waf-image 0waf/0waf:v0.1.10 \
   --safeline-trust-compose \
   --output-dir reports/<run-id>
 ```
