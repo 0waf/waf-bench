@@ -17,10 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Checkout public 0waf shared packages
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: 0waf/0waf
           path: 0waf-src
