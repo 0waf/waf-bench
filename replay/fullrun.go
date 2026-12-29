@@ -17,6 +17,11 @@ func executeFullCorpusRun(
 	if len(samples) == 0 {
 		return nil, 0, 0, errors.New("no samples selected for replay")
 	}
+	loader, err := newSampleLoader(samples)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer loader.close()
 	outcomes := make([]SampleOutcome, len(samples))
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -51,7 +56,7 @@ func executeFullCorpusRun(
 				}
 				index := int(index64)
 				sample := samples[index]
-				raw, err := readSampleFile(sample.Path)
+				raw, err := loader.read(sample)
 				if err != nil {
 					controller.fail(fmt.Errorf("read corpus sample %s: %w", sample.ID, err))
 					return

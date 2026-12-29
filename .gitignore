@@ -18,6 +18,7 @@ venv/
 /.data/
 *.black
 *.white
+*.wbcorpus
 /rules/
 *.pack
 *.log

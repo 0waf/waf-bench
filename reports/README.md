@@ -37,6 +37,9 @@ A report is **complete** only when all of the following are true:
   `ruleset.sha256` matches the 0waf target rules hash.
 - `datasets` includes BlazeHTTP with exact version, source, sample count,
   SHA-256, and both `full` and `effective` scope counts/hashes.
+- `datasets` may include supplementary `.wbcorpus` entries with per-target
+  `results` from `--extra-corpus NAME=PATH`; they are recorded for comparison
+  only and do not replace the BlazeHTTP requirement or alter site import.
 - `metrics` has measured values for all four targets for detection, false
   positive rate, accuracy, RPS, latency (mean/p50/p95/p99), and RSS.
   Unrun/absent metrics must use `status` (`not_run`, `error`, or

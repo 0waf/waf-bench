@@ -117,6 +117,34 @@ SHA-256 hashes. Native Nginx runs without a WAF, so attack checks return HTTP
 200 and the measured BlazeHTTP detection rate is 0%; it is a performance
 reference, not a WAF capability claim.
 
+### Supplementary external test sets
+
+`datasets` may include additional self-describing `.wbcorpus` entries created
+by `--extra-corpus NAME=PATH`. Each additional entry keeps the same required
+dataset fields (`name`, exact `version`, `source`, `samples`, `black`, `white`,
+`sha256`, `scopes.full`, `scopes.effective`) and adds:
+
+- `id`, `revision`, `license`, `projection`, `pack_file`, `pack_sha256`, and
+  `pack_size_bytes`;
+- `results`, keyed by target name (`0waf`, `safeline`, `baota-aawaf`,
+  `nginx-modsecurity`), each containing the six measured metric objects using
+  the same `status`/`value` semantics as top-level `metrics`.
+
+The corresponding raw replay files are pinned in `hashes.raw_results` as
+`raw-results/<target>-<name>.json`, the dataset hashes are included in
+`hashes.datasets`, and `provenance.scenario.extra_datasets` lists the
+supplementary packs. Top-level `metrics` and four-target completeness remain
+BlazeHTTP-primary; adding external test sets does not relax or replace the
+BlazeHTTP completeness rule. A standalone `scripts/bench-test-sets.py` report
+uses `kind: waf-bench-test-sets-report` with `formal_report: false` and
+`site_importable: false` and is not accepted by the formal report validator.
+That runner can target the four WAF products and the supplementary full-HTTP
+SecVec target; its provenance records client concurrency, target worker
+count, worker semantics, and SecVec module/binary/model evidence. SecVec RSS
+uses `/proc/<pid>/status` VmRSS (`metrics.rss_kib.processes` and `method`)
+rather than Docker `MemUsage`, and never changes the four-target completeness
+rule.
+
 ### Synthetic summary
 
 `synthetic` is present when the live suite runs its synthetic scenarios

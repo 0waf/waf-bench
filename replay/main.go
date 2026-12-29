@@ -59,6 +59,7 @@ type TransportInfo struct {
 
 type CorpusInfo struct {
 	Root                string               `json:"root"`
+	Format              string               `json:"format,omitempty"`
 	Total               int                  `json:"total"`
 	Black               int                  `json:"black"`
 	White               int                  `json:"white"`
@@ -124,10 +125,11 @@ type KeepaliveReport struct {
 }
 
 func usageText() string {
-	return `usage: waf-blazehttp-replay --corpus DIR --target HOST:PORT [options]
+	return `usage: waf-blazehttp-replay --corpus DIR|PACK --target HOST:PORT [options]
 
-Replays raw .black/.white BlazeHTTP HTTP request samples over loopback TCP
-and reports detection/FP/accuracy metrics, latency percentiles, and RPS.
+Replays raw .black/.white HTTP request samples or a waf-bench .wbcorpus pack
+over loopback TCP and reports detection/FP/accuracy metrics, latency
+percentiles, and RPS.
 
 Keep-alive full-corpus mode (default):
   Reuses persistent loopback TCP connections per worker. Only the Connection
@@ -155,7 +157,7 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		_, _ = io.WriteString(stderr, usageText())
 		fs.PrintDefaults()
 	}
-	fs.StringVar(&opts.corpus, "corpus", "", "corpus root directory containing .black/.white samples (required)")
+	fs.StringVar(&opts.corpus, "corpus", "", "corpus directory containing .black/.white samples or a .wbcorpus pack (required)")
 	fs.StringVar(&opts.target, "target", "", "target TCP host:port (required)")
 	fs.IntVar(&opts.concurrency, "concurrency", defaultConcurrency, "concurrent client workers")
 	fs.IntVar(&opts.runs, "runs", defaultRuns, "number of measured runs")
@@ -263,8 +265,13 @@ func runWithContext(ctx context.Context, opts options, stdout io.Writer) error {
 	}
 	black, white := countLabels(samples)
 	selectedBlack, selectedWhite := countLabels(selected)
+	corpusFormat := "raw-files"
+	if len(samples) > 0 && samples[0].PackPath != "" {
+		corpusFormat = corpusPackFormat
+	}
 	corpusInfo := CorpusInfo{
 		Root:          corpusRoot,
+		Format:        corpusFormat,
 		Total:         len(samples),
 		Black:         black,
 		White:         white,

@@ -37,6 +37,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--rules", default=os.environ.get("WAF_BENCH_RULES", ""))
     parser.add_argument("--rules-source", default=os.environ.get("WAF_BENCH_RULES_SOURCE", ""))
     parser.add_argument("--corpus", default=os.environ.get("WAF_CORPUS_DIR", str(ROOT / ".data/blazehttp/testcases")))
+    parser.add_argument(
+        "--extra-corpus",
+        action="append",
+        default=[],
+        metavar="NAME=PATH",
+        help="repeatable supplementary .wbcorpus test set forwarded to bench-four-targets.py",
+    )
+    parser.add_argument(
+        "--extra-limit",
+        default="",
+        help="optional proportional limit per extra corpus forwarded to bench-four-targets.py",
+    )
     parser.add_argument("--run-id", default="")
     parser.add_argument("--output-dir", default="")
     parser.add_argument("--raw-dir", default="")
@@ -162,6 +174,10 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if not args.refresh_cache:
         four_cmd.append("--use-cache")
+    for extra_corpus in args.extra_corpus:
+        four_cmd.extend(["--extra-corpus", extra_corpus])
+    if args.extra_limit.strip():
+        four_cmd.extend(["--extra-limit", args.extra_limit.strip()])
     run_command("four-target benchmark", four_cmd, env, args.dry_run)
 
     if not args.skip_native:

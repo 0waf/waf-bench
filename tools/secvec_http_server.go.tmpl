@@ -1,0 +1,1040 @@
+//go:build minirehs_regions
+
+// Command waf-bench-secvec-http exposes the SecVec HTTP detector as a real
+// HTTP/1.1 reverse proxy for the waf-bench supplementary target harness.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	secvec "github.com/yaklang/secvec"
+)
+
+const (
+	defaultWorkers            = 8
+	defaultMaxRequestBytes    = 16 << 20
+	defaultIdleTimeout        = 5 * time.Minute
+	defaultUpstreamTimeout    = 30 * time.Second
+	defaultBlockMode          = "alert"
+	maxRequestLineBytes       = 64 << 10
+	maxRequestHeaderLineBytes = 64 << 10
+	maxRequestHeaderBytes     = 4 * 64 << 10
+	maxChunkLineBytes         = 4 << 10
+	minRequestBytes           = 1 << 10
+	maxConfiguredBytes        = 128 << 20
+	maxWorkerLanes            = 256
+	maxConnectionsPerWorker   = 4
+	minConnections            = 32
+)
+
+var (
+	builtSecvecVersion  = "v0.4.2"
+	builtSecvecRevision = "12ace4f4ad8f9eb1ce510e5861146fae7bc967d5"
+	builtServerVersion  = "1"
+)
+
+var (
+	errLineTooLong        = errors.New("http line exceeds limit")
+	errRequestLineTooLong = errors.New("http request line exceeds limit")
+	errMalformedRequest   = errors.New("malformed http request")
+	errUnsupportedMethod  = errors.New("unsupported http version or transfer encoding")
+	errRequestTooLarge    = errors.New("http request exceeds configured limit")
+	errIncompleteRequest  = errors.New("incomplete http request")
+)
+
+type config struct {
+	listen          string
+	upstream        string
+	workers         int
+	maxRequestBytes int64
+	idleTimeout     time.Duration
+	upstreamTimeout time.Duration
+	blockMode       string
+	readyFile       string
+	metadataOnly    bool
+}
+
+type modelDigests struct {
+	Ranker  string `json:"ranker"`
+	Request string `json:"request"`
+	Value   string `json:"value"`
+	Review  string `json:"review"`
+}
+
+type serverMetadata struct {
+	Tool                string       `json:"tool"`
+	ServerVersion       string       `json:"server_version"`
+	SecvecVersion       string       `json:"secvec_version"`
+	Revision            string       `json:"revision"`
+	Module              string       `json:"module"`
+	Representation      string       `json:"representation"`
+	PlanVersion         uint64       `json:"plan_version"`
+	BlockMode           string       `json:"block_mode"`
+	Workers             int          `json:"workers"`
+	GOMAXPROCS          int          `json:"gomaxprocs"`
+	MaxRequestBytes     int64        `json:"max_request_bytes"`
+	MaxRequestLineBytes int          `json:"max_request_line_bytes"`
+	MaxHeaderLineBytes  int          `json:"max_header_line_bytes"`
+	MaxHeaderBytes      int          `json:"max_header_bytes"`
+	IdleTimeout         string       `json:"idle_timeout"`
+	UpstreamTimeout     string       `json:"upstream_timeout"`
+	Pid                 int          `json:"pid,omitempty"`
+	Listen              string       `json:"listen,omitempty"`
+	Upstream            string       `json:"upstream,omitempty"`
+	Models              modelDigests `json:"model_sha256"`
+}
+
+type rawRequest struct {
+	raw        []byte
+	method     string
+	version    string
+	wantsClose bool
+}
+
+type upstreamConn struct {
+	conn   net.Conn
+	reader *bufio.Reader
+}
+
+func (u *upstreamConn) close() {
+	if u != nil && u.conn != nil {
+		_ = u.conn.Close()
+	}
+}
+
+type workerLane struct {
+	worker secvec.HTTPWorker
+}
+
+type server struct {
+	cfg     config
+	plan    *secvec.HTTPPlan
+	lanes   chan *workerLane
+	active  sync.Map
+	wg      sync.WaitGroup
+	slots   chan struct{}
+	stats   serverStats
+	stopped atomic.Bool
+}
+
+type serverStats struct {
+	requests    atomic.Int64
+	alerts      atomic.Int64
+	reviews     atomic.Int64
+	blocks      atomic.Int64
+	scanErrors  atomic.Int64
+	proxyErrors atomic.Int64
+	rejected    atomic.Int64
+}
+
+func main() {
+	cfg, err := parseFlags()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "secvec-http: %v\n", err)
+		os.Exit(2)
+	}
+	runtime.GOMAXPROCS(cfg.workers)
+	detector, plan, err := newPlan(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "secvec-http: initialize detector: %v\n", err)
+		os.Exit(1)
+	}
+	_ = detector
+	meta := buildMetadata(cfg)
+	if cfg.metadataOnly {
+		if err := json.NewEncoder(os.Stdout).Encode(meta); err != nil {
+			fmt.Fprintf(os.Stderr, "secvec-http: write metadata: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	srv := &server{
+		cfg:   cfg,
+		plan:  plan,
+		lanes: make(chan *workerLane, cfg.workers),
+		slots: make(chan struct{}, max(minConnections, cfg.workers*maxConnectionsPerWorker)),
+	}
+	for i := 0; i < cfg.workers; i++ {
+		srv.lanes <- &workerLane{}
+	}
+	if err := srv.warmLanes(); err != nil {
+		fmt.Fprintf(os.Stderr, "secvec-http: warm worker lanes: %v\n", err)
+		os.Exit(1)
+	}
+	if err := srv.serve(); err != nil {
+		fmt.Fprintf(os.Stderr, "secvec-http: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func parseFlags() (config, error) {
+	var cfg config
+	fs := flag.NewFlagSet("waf-bench-secvec-http", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.StringVar(&cfg.listen, "listen", "", "loopback listen address host:port")
+	fs.StringVar(&cfg.upstream, "upstream", "", "loopback disposable upstream host:port")
+	fs.IntVar(&cfg.workers, "workers", defaultWorkers, "HTTP detection worker lanes and GOMAXPROCS")
+	fs.Int64Var(&cfg.maxRequestBytes, "max-request-bytes", defaultMaxRequestBytes, "maximum complete request bytes")
+	fs.DurationVar(&cfg.idleTimeout, "idle-timeout", defaultIdleTimeout, "idle keep-alive timeout")
+	fs.DurationVar(&cfg.upstreamTimeout, "upstream-timeout", defaultUpstreamTimeout, "per-request upstream timeout")
+	fs.StringVar(&cfg.blockMode, "block-mode", defaultBlockMode, "block decision: alert or would_block")
+	fs.StringVar(&cfg.readyFile, "ready-file", "", "write readiness metadata JSON after listening")
+	fs.BoolVar(&cfg.metadataOnly, "metadata", false, "print resolved detector metadata and exit")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		return config{}, err
+	}
+	if fs.NArg() != 0 {
+		return config{}, fmt.Errorf("unexpected arguments: %v", fs.Args())
+	}
+	if cfg.workers <= 0 || cfg.workers > maxWorkerLanes {
+		return config{}, fmt.Errorf("workers must be between 1 and %d", maxWorkerLanes)
+	}
+	if cfg.maxRequestBytes < minRequestBytes || cfg.maxRequestBytes > maxConfiguredBytes {
+		return config{}, fmt.Errorf(
+			"max-request-bytes must be between %d and %d",
+			minRequestBytes,
+			maxConfiguredBytes,
+		)
+	}
+	if cfg.idleTimeout <= 0 || cfg.upstreamTimeout <= 0 {
+		return config{}, errors.New("timeouts must be positive")
+	}
+	if cfg.blockMode != "alert" && cfg.blockMode != "would_block" {
+		return config{}, errors.New("block-mode must be alert or would_block")
+	}
+	if cfg.metadataOnly {
+		return cfg, nil
+	}
+	if err := validateLoopbackAddress("listen", cfg.listen); err != nil {
+		return config{}, err
+	}
+	if err := validateLoopbackAddress("upstream", cfg.upstream); err != nil {
+		return config{}, err
+	}
+	return cfg, nil
+}
+
+func validateLoopbackAddress(name, address string) error {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("%s must be host:port: %w", name, err)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber <= 0 || portNumber > 65535 {
+		return fmt.Errorf("%s port is invalid", name)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%s must bind a loopback address", name)
+	}
+	return nil
+}
+
+func newPlan(cfg config) (*secvec.HTTPDetector, *secvec.HTTPPlan, error) {
+	detector, err := secvec.DefaultHTTPDetector()
+	if err != nil {
+		return nil, nil, err
+	}
+	screen, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		return nil, nil, err
+	}
+	plan, err := secvec.NewHTTPPlan(secvec.HTTPWorkerConfig{
+		Version:         1,
+		Detector:        detector,
+		Multi:           screen,
+		Representation:  secvec.HTTPWire1,
+		MaxRequestBytes: int(cfg.maxRequestBytes),
+		HeaderCache:     256,
+		RecycleBytes:    1 << 20,
+		RecycleFields:   1024,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return detector, plan, nil
+}
+
+func buildMetadata(cfg config) serverMetadata {
+	ranker, request, value, review := secvec.EmbeddedHTTPModelHashes()
+	return serverMetadata{
+		Tool:                "waf-bench-secvec-http",
+		ServerVersion:       builtServerVersion,
+		SecvecVersion:       builtSecvecVersion,
+		Revision:            builtSecvecRevision,
+		Module:              "github.com/yaklang/secvec",
+		Representation:      "HTTPWire1",
+		PlanVersion:         1,
+		BlockMode:           cfg.blockMode,
+		Workers:             cfg.workers,
+		GOMAXPROCS:          runtime.GOMAXPROCS(0),
+		MaxRequestBytes:     cfg.maxRequestBytes,
+		MaxRequestLineBytes: maxRequestLineBytes,
+		MaxHeaderLineBytes:  maxRequestHeaderLineBytes,
+		MaxHeaderBytes:      maxRequestHeaderBytes,
+		IdleTimeout:         cfg.idleTimeout.String(),
+		UpstreamTimeout:     cfg.upstreamTimeout.String(),
+		Models: modelDigests{
+			Ranker:  hex.EncodeToString(ranker[:]),
+			Request: hex.EncodeToString(request[:]),
+			Value:   hex.EncodeToString(value[:]),
+			Review:  hex.EncodeToString(review[:]),
+		},
+	}
+}
+
+func (s *server) serve() error {
+	listener, err := net.Listen("tcp", s.cfg.listen)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", s.cfg.listen, err)
+	}
+	defer listener.Close()
+	meta := buildMetadata(s.cfg)
+	meta.Pid = os.Getpid()
+	meta.Listen = listener.Addr().String()
+	meta.Upstream = s.cfg.upstream
+	if s.cfg.readyFile != "" {
+		if err := writeReadyFile(s.cfg.readyFile, meta); err != nil {
+			return fmt.Errorf("write ready file: %w", err)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		s.stopped.Store(true)
+		_ = listener.Close()
+		s.active.Range(func(key, _ any) bool {
+			if conn, ok := key.(net.Conn); ok {
+				_ = conn.Close()
+			}
+			return true
+		})
+	}()
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			if s.stopped.Load() || errors.Is(err, net.ErrClosed) {
+				break
+			}
+			continue
+		}
+		select {
+		case s.slots <- struct{}{}:
+			s.active.Store(conn, struct{}{})
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				defer func() {
+					s.active.Delete(conn)
+					<-s.slots
+					_ = conn.Close()
+				}()
+				s.handleConn(conn)
+			}()
+		default:
+			s.stats.rejected.Add(1)
+			writeSimpleResponse(conn, http.StatusServiceUnavailable, true)
+			_ = conn.Close()
+		}
+	}
+	s.wg.Wait()
+	for i := 0; i < s.cfg.workers; i++ {
+		lane := <-s.lanes
+		_ = lane.worker.Close()
+	}
+	if s.cfg.readyFile != "" {
+		_ = os.Remove(s.cfg.readyFile)
+	}
+	fmt.Fprintf(
+		os.Stderr,
+		"secvec-http: requests=%d alerts=%d reviews=%d blocks=%d scan_errors=%d proxy_errors=%d rejected=%d\n",
+		s.stats.requests.Load(),
+		s.stats.alerts.Load(),
+		s.stats.reviews.Load(),
+		s.stats.blocks.Load(),
+		s.stats.scanErrors.Load(),
+		s.stats.proxyErrors.Load(),
+		s.stats.rejected.Load(),
+	)
+	return nil
+}
+
+func (s *server) warmLanes() error {
+	warmRequest := []byte("GET / HTTP/1.1\r\nHost: waf-bench.invalid\r\n\r\n")
+	for index := 0; index < s.cfg.workers; index++ {
+		lane := <-s.lanes
+		_, err := lane.worker.Inspect(
+			context.Background(),
+			s.plan,
+			warmRequest,
+			secvec.HTTPShadowOptions{Input: secvec.HTTPInputComplete},
+		)
+		s.lanes <- lane
+		if err != nil {
+			return fmt.Errorf("lane %d: %w", index+1, err)
+		}
+	}
+	return nil
+}
+
+func writeReadyFile(path string, meta serverMetadata) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	payload, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+	handle, err := os.CreateTemp(dir, ".secvec-ready-*")
+	if err != nil {
+		return err
+	}
+	tempPath := handle.Name()
+	defer os.Remove(tempPath)
+	if err := handle.Chmod(0o600); err != nil {
+		_ = handle.Close()
+		return err
+	}
+	if _, err := handle.Write(payload); err != nil {
+		_ = handle.Close()
+		return err
+	}
+	if err := handle.Sync(); err != nil {
+		_ = handle.Close()
+		return err
+	}
+	if err := handle.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
+}
+
+func (s *server) handleConn(conn net.Conn) {
+	reader := bufio.NewReaderSize(conn, 64<<10)
+	writer := bufio.NewWriterSize(conn, 64<<10)
+	var upstream *upstreamConn
+	defer func() {
+		upstream.close()
+	}()
+	for {
+		if s.stopped.Load() {
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(s.cfg.idleTimeout))
+		req, err := readRawRequest(reader, writer, s.cfg.maxRequestBytes)
+		if err != nil {
+			switch {
+			case errors.Is(err, io.EOF), errors.Is(err, net.ErrClosed), isTimeoutError(err):
+				return
+			case errors.Is(err, errRequestTooLarge):
+				s.stats.rejected.Add(1)
+				_ = writeSimpleResponse(conn, http.StatusRequestEntityTooLarge, true)
+				return
+			case errors.Is(err, errRequestLineTooLong):
+				s.stats.rejected.Add(1)
+				_ = writeSimpleResponse(conn, http.StatusRequestURITooLong, true)
+				return
+			case errors.Is(err, errUnsupportedMethod):
+				s.stats.rejected.Add(1)
+				_ = writeSimpleResponse(conn, http.StatusHTTPVersionNotSupported, true)
+				return
+			case errors.Is(err, errIncompleteRequest):
+				return
+			default:
+				s.stats.rejected.Add(1)
+				_ = writeSimpleResponse(conn, http.StatusBadRequest, true)
+				return
+			}
+		}
+		_ = conn.SetReadDeadline(time.Time{})
+		s.stats.requests.Add(1)
+		lane := <-s.lanes
+		observation, scanErr := lane.worker.Inspect(
+			context.Background(),
+			s.plan,
+			req.raw,
+			secvec.HTTPShadowOptions{Input: secvec.HTTPInputComplete},
+		)
+		s.lanes <- lane
+		if observation.Alert {
+			s.stats.alerts.Add(1)
+		}
+		if observation.Review {
+			s.stats.reviews.Add(1)
+		}
+		if scanErr != nil {
+			s.stats.scanErrors.Add(1)
+		}
+		block := observation.Alert
+		if s.cfg.blockMode == "would_block" {
+			block = observation.Advice.WouldBlock()
+		}
+		closeAfter := req.wantsClose
+		if scanErr != nil && !block {
+			_ = writeSimpleResponse(conn, http.StatusInternalServerError, true)
+			return
+		}
+		if block {
+			s.stats.blocks.Add(1)
+			_ = conn.SetWriteDeadline(time.Now().Add(s.cfg.upstreamTimeout))
+			if err := writeBlockResponse(writer, req.method, closeAfter); err != nil {
+				return
+			}
+			if closeAfter {
+				return
+			}
+			continue
+		}
+		upstream, closeAfter, err = s.forward(conn, writer, upstream, req, closeAfter)
+		if err != nil {
+			s.stats.proxyErrors.Add(1)
+			_ = connectorErrorResponse(conn, writer)
+			return
+		}
+		if closeAfter {
+			return
+		}
+	}
+}
+
+func connectorErrorResponse(conn net.Conn, writer *bufio.Writer) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(defaultUpstreamTimeout))
+	return writeSimpleResponseTo(writer, http.StatusBadGateway, true)
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func writeSimpleResponse(conn net.Conn, status int, closeConn bool) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(defaultUpstreamTimeout))
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "HTTP/1.1 %d %s\r\n", status, http.StatusText(status))
+	out.WriteString("Content-Length: 0\r\n")
+	if closeConn {
+		out.WriteString("Connection: close\r\n")
+	} else {
+		out.WriteString("Connection: keep-alive\r\n")
+	}
+	out.WriteString("\r\n")
+	_, err := conn.Write(out.Bytes())
+	return err
+}
+
+func writeSimpleResponseTo(writer *bufio.Writer, status int, closeConn bool) error {
+	fmt.Fprintf(writer, "HTTP/1.1 %d %s\r\n", status, http.StatusText(status))
+	writer.WriteString("Content-Length: 0\r\n")
+	if closeConn {
+		writer.WriteString("Connection: close\r\n")
+	} else {
+		writer.WriteString("Connection: keep-alive\r\n")
+	}
+	writer.WriteString("\r\n")
+	return writer.Flush()
+}
+
+func writeBlockResponse(writer *bufio.Writer, method string, closeConn bool) error {
+	head := method == http.MethodHead
+	body := "secvec-block\n"
+	if head {
+		body = ""
+	}
+	fmt.Fprintf(writer, "HTTP/1.1 %d %s\r\n", http.StatusForbidden, http.StatusText(http.StatusForbidden))
+	writer.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+	fmt.Fprintf(writer, "Content-Length: %d\r\n", len("secvec-block\n"))
+	if closeConn {
+		writer.WriteString("Connection: close\r\n")
+	} else {
+		writer.WriteString("Connection: keep-alive\r\n")
+	}
+	writer.WriteString("\r\n")
+	if body != "" {
+		writer.WriteString(body)
+	}
+	return writer.Flush()
+}
+
+func readRawRequest(reader *bufio.Reader, writer *bufio.Writer, maxBytes int64) (rawRequest, error) {
+	var raw []byte
+	line, err := readLineLimited(reader, maxRequestLineBytes)
+	if err != nil {
+		if errors.Is(err, io.EOF) && len(line) == 0 {
+			return rawRequest{}, io.EOF
+		}
+		if errors.Is(err, errLineTooLong) {
+			return rawRequest{}, errRequestLineTooLong
+		}
+		return rawRequest{}, err
+	}
+	if len(bytes.TrimRight(line, "\r\n")) == 0 {
+		line, err = readLineLimited(reader, maxRequestLineBytes)
+		if err != nil {
+			if errors.Is(err, errLineTooLong) {
+				return rawRequest{}, errRequestLineTooLong
+			}
+			return rawRequest{}, err
+		}
+	}
+	if int64(len(line)) > maxBytes {
+		return rawRequest{}, errRequestTooLarge
+	}
+	raw = append(raw, line...)
+	method, version, err := parseRequestLine(line)
+	if err != nil {
+		return rawRequest{}, err
+	}
+	headerBytes := len(line)
+	var (
+		contentLengths    []string
+		transferEncodings []string
+		connectionTokens  []string
+		expectContinue    bool
+	)
+	for {
+		line, err := readLineLimited(reader, maxRequestHeaderLineBytes)
+		if err != nil {
+			if errors.Is(err, errLineTooLong) {
+				return rawRequest{}, errMalformedRequest
+			}
+			if len(line) > 0 {
+				return rawRequest{}, errIncompleteRequest
+			}
+			return rawRequest{}, err
+		}
+		if int64(len(raw)+len(line)) > maxBytes {
+			return rawRequest{}, errRequestTooLarge
+		}
+		headerBytes += len(line)
+		if headerBytes > maxRequestHeaderBytes {
+			return rawRequest{}, errMalformedRequest
+		}
+		raw = append(raw, line...)
+		trimmed := bytes.TrimRight(line, "\r\n")
+		if len(trimmed) == 0 {
+			break
+		}
+		colon := bytes.IndexByte(trimmed, ':')
+		if colon <= 0 {
+			continue
+		}
+		name := string(bytes.TrimSpace(trimmed[:colon]))
+		value := string(bytes.TrimSpace(trimmed[colon+1:]))
+		switch {
+		case strings.EqualFold(name, "Content-Length"):
+			for _, part := range strings.Split(value, ",") {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					return rawRequest{}, errMalformedRequest
+				}
+				contentLengths = append(contentLengths, part)
+			}
+		case strings.EqualFold(name, "Transfer-Encoding"):
+			for _, part := range strings.Split(value, ",") {
+				part = strings.TrimSpace(part)
+				if part != "" {
+					transferEncodings = append(transferEncodings, strings.ToLower(part))
+				}
+			}
+		case strings.EqualFold(name, "Connection"):
+			for _, part := range strings.Split(value, ",") {
+				part = strings.ToLower(strings.TrimSpace(part))
+				if part != "" {
+					connectionTokens = append(connectionTokens, part)
+				}
+			}
+		case strings.EqualFold(name, "Expect"):
+			if strings.EqualFold(strings.TrimSpace(value), "100-continue") {
+				expectContinue = true
+			}
+		}
+	}
+	if len(transferEncodings) > 0 && len(contentLengths) > 0 {
+		return rawRequest{}, errMalformedRequest
+	}
+	if len(transferEncodings) > 0 {
+		if len(transferEncodings) != 1 || transferEncodings[0] != "chunked" {
+			return rawRequest{}, errUnsupportedMethod
+		}
+		remaining := maxBytes - int64(len(raw))
+		if remaining <= 0 {
+			return rawRequest{}, errRequestTooLarge
+		}
+		if expectContinue {
+			if _, err := writer.WriteString("HTTP/1.1 100 Continue\r\n\r\n"); err != nil {
+				return rawRequest{}, errIncompleteRequest
+			}
+			if err := writer.Flush(); err != nil {
+				return rawRequest{}, errIncompleteRequest
+			}
+		}
+		raw, err = readChunkedBody(reader, raw, remaining)
+		if err != nil {
+			return rawRequest{}, err
+		}
+	} else if len(contentLengths) > 0 {
+		length, err := parseContentLength(contentLengths)
+		if err != nil {
+			return rawRequest{}, err
+		}
+		if length > maxBytes-int64(len(raw)) {
+			return rawRequest{}, errRequestTooLarge
+		}
+		if length > 0 {
+			if expectContinue {
+				if _, err := writer.WriteString("HTTP/1.1 100 Continue\r\n\r\n"); err != nil {
+					return rawRequest{}, errIncompleteRequest
+				}
+				if err := writer.Flush(); err != nil {
+					return rawRequest{}, errIncompleteRequest
+				}
+			}
+			start := len(raw)
+			raw = append(raw, make([]byte, length)...)
+			if _, err := io.ReadFull(reader, raw[start:]); err != nil {
+				return rawRequest{}, errIncompleteRequest
+			}
+		}
+	}
+	wantsClose := version == "HTTP/1.0"
+	for _, token := range connectionTokens {
+		switch token {
+		case "close":
+			wantsClose = true
+		case "keep-alive":
+			wantsClose = false
+		}
+	}
+	return rawRequest{
+		raw:        raw,
+		method:     method,
+		version:    version,
+		wantsClose: wantsClose,
+	}, nil
+}
+
+func readLineLimited(reader *bufio.Reader, limit int) ([]byte, error) {
+	var line []byte
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		if len(line)+len(fragment) > limit {
+			return nil, errLineTooLong
+		}
+		line = append(line, fragment...)
+		if err == nil {
+			return line, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(line) > 0 && errors.Is(err, io.EOF) {
+			return line, errIncompleteRequest
+		}
+		return line, err
+	}
+}
+
+func parseRequestLine(line []byte) (string, string, error) {
+	trimmed := bytes.TrimRight(line, "\r\n")
+	first := bytes.IndexByte(trimmed, ' ')
+	if first <= 0 {
+		return "", "", errMalformedRequest
+	}
+	secondRelative := bytes.IndexByte(trimmed[first+1:], ' ')
+	if secondRelative <= 0 {
+		return "", "", errMalformedRequest
+	}
+	second := first + 1 + secondRelative
+	if bytes.IndexByte(trimmed[second+1:], ' ') >= 0 {
+		return "", "", errMalformedRequest
+	}
+	method := string(trimmed[:first])
+	target := trimmed[first+1 : second]
+	version := string(trimmed[second+1:])
+	if !validHTTPToken(method) || len(target) == 0 {
+		return "", "", errMalformedRequest
+	}
+	if !validRequestTargetPath(target) {
+		return "", "", errMalformedRequest
+	}
+	if version != "HTTP/1.1" && version != "HTTP/1.0" {
+		return "", "", errUnsupportedMethod
+	}
+	return method, version, nil
+}
+
+func validRequestTargetPath(target []byte) bool {
+	path := target
+
+	if len(target) == 1 && target[0] == '*' {
+		return true
+	}
+	if scheme := bytes.Index(target, []byte("://")); scheme > 0 {
+		rest := target[scheme+3:]
+		slash := bytes.IndexAny(rest, "/?")
+		if slash < 0 || rest[slash] == '?' {
+			return true
+		}
+		path = rest[slash:]
+	} else if len(target) == 0 || target[0] != '/' {
+		return true
+	}
+	if query := bytes.IndexByte(path, '?'); query >= 0 {
+		path = path[:query]
+	}
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c <= 0x20 || c == 0x7f {
+			return false
+		}
+		if c == '%' {
+			if i+2 >= len(path) || !isHexDigit(path[i+1]) || !isHexDigit(path[i+2]) {
+				return false
+			}
+			i += 2
+		}
+	}
+	return true
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func validHTTPToken(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func parseContentLength(values []string) (int64, error) {
+	expected := int64(-1)
+	for _, value := range values {
+		if value == "" {
+			return 0, errMalformedRequest
+		}
+		for i := 0; i < len(value); i++ {
+			if value[i] < '0' || value[i] > '9' {
+				return 0, errMalformedRequest
+			}
+		}
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || parsed < 0 {
+			return 0, errMalformedRequest
+		}
+		if expected >= 0 && parsed != expected {
+			return 0, errMalformedRequest
+		}
+		expected = parsed
+	}
+	if expected < 0 {
+		return 0, errMalformedRequest
+	}
+	return expected, nil
+}
+
+func readChunkedBody(reader *bufio.Reader, raw []byte, remaining int64) ([]byte, error) {
+	for {
+		line, err := readLineLimited(reader, maxChunkLineBytes)
+		if err != nil {
+			return nil, errIncompleteRequest
+		}
+		if int64(len(line)) > remaining {
+			return nil, errRequestTooLarge
+		}
+		remaining -= int64(len(line))
+		raw = append(raw, line...)
+		sizeText := bytes.TrimRight(line, "\r\n")
+		if semicolon := bytes.IndexByte(sizeText, ';'); semicolon >= 0 {
+			sizeText = bytes.TrimSpace(sizeText[:semicolon])
+		}
+		if len(sizeText) == 0 {
+			return nil, errMalformedRequest
+		}
+		size, err := strconv.ParseUint(string(sizeText), 16, 64)
+		if err != nil {
+			return nil, errMalformedRequest
+		}
+		if size == 0 {
+			for {
+				trailer, err := readLineLimited(reader, maxRequestHeaderBytes)
+				if err != nil {
+					return nil, errIncompleteRequest
+				}
+				if int64(len(trailer)) > remaining {
+					return nil, errRequestTooLarge
+				}
+				remaining -= int64(len(trailer))
+				raw = append(raw, trailer...)
+				if len(bytes.TrimRight(trailer, "\r\n")) == 0 {
+					return raw, nil
+				}
+			}
+		}
+		if size > uint64(remaining) {
+			return nil, errRequestTooLarge
+		}
+		chunkLength := int(size)
+		start := len(raw)
+		raw = append(raw, make([]byte, chunkLength)...)
+		if _, err := io.ReadFull(reader, raw[start:]); err != nil {
+			return nil, errIncompleteRequest
+		}
+		remaining -= int64(chunkLength)
+		lineEnd, err := readLineLimited(reader, 2)
+		if err != nil || len(bytes.TrimRight(lineEnd, "\r\n")) != 0 {
+			return nil, errMalformedRequest
+		}
+		if int64(len(lineEnd)) > remaining {
+			return nil, errRequestTooLarge
+		}
+		remaining -= int64(len(lineEnd))
+		raw = append(raw, lineEnd...)
+	}
+}
+
+func (s *server) forward(
+	conn net.Conn,
+	writer *bufio.Writer,
+	upstream *upstreamConn,
+	req rawRequest,
+	closeAfter bool,
+) (*upstreamConn, bool, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		if upstream == nil {
+			dialed, err := dialUpstream(s.cfg.upstream, s.cfg.upstreamTimeout)
+			if err != nil {
+				return nil, true, err
+			}
+			upstream = dialed
+		}
+		_ = upstream.conn.SetDeadline(time.Now().Add(s.cfg.upstreamTimeout))
+		if err := writeAll(upstream.conn, req.raw); err != nil {
+			upstream.close()
+			upstream = nil
+			if attempt == 0 {
+				continue
+			}
+			return nil, true, err
+		}
+		var resp *http.Response
+		var readErr error
+		for {
+			resp, readErr = http.ReadResponse(upstream.reader, &http.Request{Method: req.method})
+			if readErr != nil {
+				upstream.close()
+				upstream = nil
+				if attempt == 0 {
+					break
+				}
+				return nil, true, readErr
+			}
+			if resp.StatusCode >= 100 && resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols {
+				_ = resp.Body.Close()
+				continue
+			}
+			break
+		}
+		if upstream == nil {
+			continue
+		}
+		upstreamShouldClose := resp.Close
+		clientClose := closeAfter || resp.StatusCode == http.StatusSwitchingProtocols
+		resp.Header.Del("Connection")
+		resp.Header.Del("Proxy-Connection")
+		resp.Header.Del("Keep-Alive")
+		if clientClose {
+			resp.Close = true
+		} else if resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 {
+			clientClose = true
+			resp.Close = true
+		} else {
+			resp.Close = false
+		}
+		resp.Request = &http.Request{Method: req.method}
+		_ = conn.SetWriteDeadline(time.Now().Add(s.cfg.upstreamTimeout))
+		if err := resp.Write(writer); err != nil {
+			_ = resp.Body.Close()
+			upstream.close()
+			return nil, true, err
+		}
+		if err := writer.Flush(); err != nil {
+			_ = resp.Body.Close()
+			upstream.close()
+			return nil, true, err
+		}
+		_ = resp.Body.Close()
+		if upstreamShouldClose {
+			upstream.close()
+			upstream = nil
+		}
+		return upstream, clientClose, nil
+	}
+	return nil, true, errors.New("upstream connection retry exhausted")
+}
+
+func dialUpstream(address string, timeout time.Duration) (*upstreamConn, error) {
+	conn, err := net.DialTimeout("tcp", address, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return &upstreamConn{
+		conn:   conn,
+		reader: bufio.NewReaderSize(conn, 64<<10),
+	}, nil
+}
+
+func writeAll(conn net.Conn, data []byte) error {
+	for len(data) > 0 {
+		written, err := conn.Write(data)
+		if written > 0 {
+			data = data[written:]
+		}
+		if err != nil {
+			return err
+		}
+		if written == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}

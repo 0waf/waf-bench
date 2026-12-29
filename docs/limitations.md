@@ -84,6 +84,61 @@
   recording the resolved image digest, ModSecurity version, CRS version, and
   rule count. The adapter does not compute a separate CRS rules tree hash.
 
+## External test sets
+
+- WCP, GoTestWAF, and optional SecVec wild-pack inputs are fetched only into
+  ignored `.data/` or external paths. Upstream corpora, source checkouts,
+  generated `.wbcorpus` packs, and raw results are never committed. Operators
+  must comply with each upstream license, including SecVec's
+  AGPL-3.0-only/commercial terms.
+- WCP requests are reconstructed from JSON (`method`, `url`, `headers`,
+  `data`), not captured wire bytes. `Host` is normalized to
+  `waf-bench.invalid`, URLs are requoted, and `Content-Length` is recomputed.
+  Only recorded headers are serialized; `requests` client defaults (such as
+  its own `User-Agent`, `Accept`, or `Accept-Encoding`) are not synthesized.
+  Large legitimate bodies (up to about 108 MB) may exceed a target's body
+  limit and return 413; those white samples remain non-blocks in conservative
+  metrics.
+- The optional SecVec wild payload pack is not the SecVec target. SecVec's
+  native payload evaluation operates on payload text, so the public
+  `wild_github_benchmark.jsonl` holdout is projected into HTTP form or query
+  requests by `waf-bench`; it is not a replay of SecVec's native detector
+  benchmark, and the separate `secvec-corpus` panels referenced by SecVec
+  tooling are not part of the pinned repository or fetched here.
+  Upstream notes that `wild_holdout` has been used for development regression,
+  so it should not be treated as an untouched final holdout.
+- GoTestWAF requests are materialized through GoTestWAF's own loader and
+  request-generation code rather than sent by the GoTestWAF scanner. Crypto-
+  random parameter names, header names, SOAP element names, and multipart
+  boundaries are replaced with deterministic same-length tokens. GraphQL
+  requests assume an endpoint at `/`; gRPC combinations are excluded because
+  no gRPC endpoint/port is configured. GoTestWAF's own scanner may apply
+  different session, delay, and unresolved-test handling than the replay
+  metrics.
+- External test-set results attached with `--extra-corpus` are supplementary.
+  They do not change the BlazeHTTP-primary completeness gate or `0waf-site`
+  import mapping; standalone `bench-test-sets.py` bundles are explicitly not
+  site-importable.
+- The supplementary SecVec target builds the pinned
+  `github.com/yaklang/secvec@v0.4.2` Go module with `CGO_ENABLED=0` and
+  `minirehs_regions`; it needs Go and either network access or a warm Go module
+  cache. The wrapper uses the module's wire detector over a real loopback TCP
+  HTTP/1.1 listener, proxies allowed requests to the disposable upstream, and
+  returns 403 on native `Alert` by default. Automatic blocking is outside
+  SecVec's own validation scope, so the benchmark decision is an explicit
+  harness policy rather than a vendor-recommended production threshold;
+  `would_block` is available for the stricter shadow policy. Reviews are not
+  counted as blocks.
+- SecVec's 8-thread configuration is 8 `HTTPWorker` lanes with
+  `GOMAXPROCS=8`, not 8 independent OS processes; Go may use additional
+  runtime/syscall threads. SecVec RSS is measured from `/proc/<pid>/status`
+  (`VmRSS`), whereas containerized WAFs use Docker `MemUsage`. Requests over
+  the default 16 MiB limit return 413 before scanning. The proxy mirrors the
+  Nginx benchmark header limits (64 KiB request line/header line, 256 KiB
+  total) and returns 414 for an oversized request line and 400 for invalid
+  percent escapes in the URI path. SecVec results are supplementary and never
+  enter the formal four-target completeness gate or `0waf-site` import.
+
 ## Report completeness
 
 - A complete report requires measured values for every required metric for

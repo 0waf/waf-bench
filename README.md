@@ -2,7 +2,9 @@
 
 `waf-bench` is an open-source comparison benchmark harness for four WAF
 targets: 0waf, SafeLine CE, Baota aaWAF, and ModSecurity + OWASP CRS. It also
-provides an optional native Nginx no-WAF performance baseline.
+provides an optional native Nginx no-WAF performance baseline and optional
+supplementary comparisons against a full-HTTP SecVec target using the pinned
+WCP and GoTestWAF test sets.
 
 The repository resolves the latest official image/package for every target on
 each online run, records exact versions, digests, package SHA-256 values, and
@@ -13,16 +15,20 @@ can be marked complete or imported into `0waf-site`.
 ## Repository layout
 
 ```text
-replay/                 BlazeHTTP replay tool (Go)
+replay/                 Raw HTTP replay tool for BlazeHTTP and .wbcorpus packs (Go)
 loadgen/                Synthetic load generator (Go)
 upstream/               Disposable HTTP upstream (Go)
 banstate/               Ban-state tool using the public 0waf Go module
 harness/                Python harness package and benchmark CLIs
 harness/adapters/       Shared lifecycle and version adapters for four targets
 harness/native_nginx.py Native Nginx (no WAF) baseline runner
+harness/corpus_pack.py  Compact random-access .wbcorpus reader/writer
+harness/secvec_target.py Build and lifecycle for the supplementary SecVec HTTP target
+harness/test_sets.py    Pinned WCP, SecVec, and GoTestWAF fetchers/converters
+harness/test_set_runner.py Standalone external test-set and SecVec target runner
 targets/                0waf, safeline, baota-aawaf, nginx-modsecurity manifests
 tools/                  Standalone Python helpers and report CLIs
-scripts/                Executable entrypoints, targetctl, corpus fetcher
+scripts/                Executable entrypoints, targetctl, corpus fetchers
 schema/                 JSON Schemas for report, manifest, and site index
 reports/                README and reviewed, sanitized report bundles
 tests/                  Mock-only Python unit tests
@@ -156,6 +162,8 @@ network operations.
 ```sh
 python3 scripts/bench-blazehttp.py --help
 python3 scripts/bench-performance.py --help
+python3 scripts/fetch-test-sets.py --help
+python3 scripts/bench-test-sets.py --help
 ```
 
 These entrypoints build a temporary Pack from external rules inside the 0waf
@@ -213,7 +221,91 @@ Metrics use the BlazeHTTP full scope with conservative classification (HTTP
 exact concurrency, runs, warmup, and timeout and validates all four targets
 before writing. It never fabricates missing values; any failed target or
 missing evidence aborts the run. Use `--use-cache` only for an intentional
-offline/review pass. See [docs/running.md](docs/running.md) for all overrides.
+offline/review pass. Repeatable `--extra-corpus NAME=PATH` arguments add
+supplementary `.wbcorpus` test sets; their per-target metrics are recorded in
+`datasets[].results` while top-level metrics and site completeness remain
+BlazeHTTP-primary. Add `--extra-limit N` for a deterministic proportional
+local smoke run. See [docs/running.md](docs/running.md) for all overrides.
+
+## Supplementary SecVec HTTP target
+
+`scripts/bench-test-sets.py` can also run **SecVec** (`yaklang/secvec`
+`v0.4.2`, pinned commit `12ace4f4ad8f9eb1ce510e5861146fae7bc967d5`) as a
+supplementary test target. The harness builds a small Go wrapper around the
+pinned SecVec module with `CGO_ENABLED=0` and the `minirehs_regions` tag, then
+starts a real TCP HTTP/1.1 reverse proxy:
+
+- every complete raw HTTP request is scanned by a SecVec `HTTPWorker` using
+  `HTTPWire1`; allowed requests are forwarded to the same disposable upstream
+  as the WAF targets, and blocked requests return HTTP 403;
+- the default decision is SecVec's native `DetectionResult.Alert` (`alert`);
+  `--secvec-block-mode would_block` selects the stricter shadow
+  `WOULD_BLOCK` policy instead;
+- the run uses 8 client keep-alive connections and 8 target workers by
+  default. For Nginx-based targets that is 8 verified `worker_processes`; for
+  SecVec it is 8 `HTTPWorker` lanes with `GOMAXPROCS=8`, recorded in report
+  provenance;
+- the proxy mirrors the Nginx benchmark header limits: 64 KiB request line,
+  64 KiB per header line, and 256 KiB total headers (a request line over
+  64 KiB returns HTTP 414; invalid percent escapes in the URI path return
+  HTTP 400 before forwarding);
+- requests larger than the configurable `--secvec-max-request-bytes` (16 MiB
+  by default) return HTTP 413 before scanning; SecVec RSS is sampled from
+  `/proc/<pid>/status` (`VmRSS`).
+
+SecVec is supplementary and is not part of the complete four-target
+BlazeHTTP gate or `0waf-site` import. No SecVec source, model data, corpus,
+or binary is committed.
+
+```sh
+python3 scripts/bench-test-sets.py \
+  --targets 0waf,secvec \
+  --datasets wcp,gotestwaf \
+  --rules /path/to/rules.json \
+  --concurrency 8 \
+  --nginx-workers 8 \
+  --output-dir .data/test-set-runs/local-0waf-secvec
+```
+
+## External test sets (WCP and GoTestWAF)
+
+The harness can fetch and normalize public WAF evaluation projects into
+deterministic local `.wbcorpus` packs without committing their corpora or
+source code. The default external comparison runs WCP and GoTestWAF; the
+SecVec wild payload pack is also available explicitly with `--dataset secvec`
+and is separate from the SecVec target:
+
+- **WCP** (`openappsec/waf-comparison-project`): 1,040,242 legitimate and
+  73,924 malicious HTTP requests from the pinned WCP archives.
+- **GoTestWAF** (`wallarm/gotestwaf`): 141 false-positive and 679 attack
+  requests materialized through GoTestWAF's own loader, encoders, and
+  placeholders.
+- **Optional SecVec wild payload pack** (`yaklang/secvec`): the public
+  `wild_github_benchmark.jsonl` `wild_holdout` split (1,845 benign / 1,709
+  attack payloads), projected into canonical form requests for HTTP replay.
+
+```sh
+python3 scripts/fetch-test-sets.py list
+python3 scripts/fetch-test-sets.py fetch wcp
+python3 scripts/fetch-test-sets.py build wcp
+python3 scripts/fetch-test-sets.py verify .data/corpora/wcp.wbcorpus --full
+python3 scripts/fetch-test-sets.py build wcp --max-per-label 1000 \
+  --out .data/corpora/wcp-smoke.wbcorpus --replace
+
+python3 scripts/bench-test-sets.py \
+  --datasets wcp,gotestwaf \
+  --targets 0waf \
+  --rules /path/to/rules.json \
+  --limit 500 \
+  --output-dir .data/test-set-runs/local-0waf
+```
+
+The standalone `bench-test-sets.py` report is explicitly supplementary
+(`formal_report: false`, `site_importable: false`). Use
+`scripts/bench-four-targets.py --extra-corpus NAME=PATH` to attach the same
+test sets to a formal four-target report. See
+[docs/test-sets.md](docs/test-sets.md) for exact pins, projections, licenses,
+conversion rules, and limitations.
 
 ## Live benchmark inputs and hygiene
 
@@ -225,6 +317,11 @@ external paths.
 - **BlazeHTTP corpus**: fetch the pinned upstream corpus into the ignored
   local cache with `scripts/fetch-blazehttp-corpus.sh`, then point
   `WAF_CORPUS_DIR` at it.
+- **WCP / GoTestWAF / optional SecVec wild pack**: fetch and build pinned
+  `.wbcorpus` packs under ignored `.data/` with
+  `scripts/fetch-test-sets.py`; no upstream corpus or source checkout is
+  committed. The SecVec target's Go module and wrapper build stay in the local
+  Go module cache and temporary work directory.
 - **0waf external rules**: required via `--rules PATH` or `WAF_BENCH_RULES`;
   reports record source, version, and SHA-256.
 - **SafeLine**: official public compose and images; the compose file is
@@ -240,6 +337,9 @@ external paths.
 
 - [docs/methodology.md](docs/methodology.md) — benchmark methodology and
   four-target completeness rules
+- [docs/test-sets.md](docs/test-sets.md) — WCP/GoTestWAF test sets, the
+  supplementary SecVec full-HTTP target, projections, corpus pack format, and
+  local run commands
 - [docs/target-adapters.md](docs/target-adapters.md) — target version
   resolution, overrides, lifecycle, and host requirements
 - [docs/report-schema.md](docs/report-schema.md) — report schema,

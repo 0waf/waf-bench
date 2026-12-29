@@ -137,6 +137,67 @@ third-party secrets must not appear in reviewed reports.
 No corpus data is committed to this repository. Reviewed, sanitized formal
 reports under `reports/` contain measurements from real runs only.
 
+## Supplementary external test sets and SecVec target
+
+In addition to the primary BlazeHTTP dataset, `waf-bench` can ingest pinned
+public test sets into deterministic `.wbcorpus` packs. WCP and GoTestWAF are
+the default external test sets; the public SecVec wild payload pack is also
+available explicitly. All are supplementary: the four-target completeness
+gate and `0waf-site` import stay BlazeHTTP-primary, while per-set results are
+recorded separately.
+
+- **WCP** (`openappsec/waf-comparison-project`) combines 1,040,242 legitimate
+  white requests and 73,924 malicious black requests from the pinned
+  `legitimate.zip` and `malicious.zip` archives. JSON request objects are
+  serialized as raw HTTP/1.1; `Host` is normalized to `waf-bench.invalid`
+  (matching WCP's Host stripping), URLs are requoted like
+  `requests.utils.requote_uri`, and `Content-Length` is recomputed from the
+  UTF-8 body.
+- **Optional SecVec wild pack** (`yaklang/secvec`) uses the public
+  `examples/datasets/wild_github_benchmark.jsonl` `wild_holdout` split
+  (1,709 `Atk*` black / 1,845 `Benign*` white). Because SecVec's native
+  benchmark is payload-level, each payload is projected into a canonical HTTP
+  form request (`POST /` with `input=<percent-encoded payload>`) for WAF
+  replay. This is a `waf-bench` projection, not SecVec's detector benchmark;
+  the separate `secvec-corpus` evaluation panels referenced by SecVec tooling
+  are not part of the pinned repository or reconstructed here. Selecting
+  `--dataset secvec` does not add the SecVec target.
+- **GoTestWAF** (`wallarm/gotestwaf`) materializes 679 attack and 141
+  legitimate HTTP requests using GoTestWAF's own loader, encoders,
+  placeholders, and `config.yaml` headers. GraphQL tests assume availability at
+  `/` (matching `--skipGraphQLCheck`); two gRPC combinations are excluded
+  because no gRPC endpoint is configured. Crypto-random parameter, header,
+  SOAP element, and multipart-boundary tokens are replaced with fixed
+  same-length tokens so repeated builds are byte-identical.
+
+All external packs use the same raw HTTP replay, conservative HTTP 403 block
+classification, unresolved-as-non-block accounting, pinned worker count,
+disposable upstream, and RSS sampling as BlazeHTTP. Full and effective scopes
+are recorded with deterministic record hashes. When attached to a formal
+four-target report with `--extra-corpus NAME=PATH`, their metrics are stored
+under `datasets[].results`; top-level `metrics` remain the BlazeHTTP primary
+metrics. A standalone `scripts/bench-test-sets.py` bundle is explicitly marked
+`formal_report: false` / `site_importable: false`.
+
+The supplementary **SecVec target** (`--targets secvec`) is a separate
+integration of the pinned `github.com/yaklang/secvec@v0.4.2` module. The
+harness compiles a small HTTP/1.1 reverse proxy with `CGO_ENABLED=0` and
+`-tags minirehs_regions`, reads complete raw wire requests over TCP, scans
+them with SecVec `HTTPWorker` (`HTTPWire1`), returns HTTP 403 when the
+configured decision fires, and forwards allowed requests to the same
+disposable upstream as the WAF targets. The default block decision is
+SecVec's native `DetectionResult.Alert`; `--secvec-block-mode would_block`
+selects the shadow `WOULD_BLOCK` policy. The target uses 8 `HTTPWorker` lanes
+and `GOMAXPROCS=8` by default, matching 8 verified Nginx `worker_processes`
+and 8 replay client connections (`--concurrency 8`) so the comparison does
+not depend on unequal worker or client capacity. Its HTTP parser matches the
+Nginx benchmark header limits (64 KiB request line, 64 KiB per header line,
+256 KiB total headers; 414 for an oversized request line, 400 for invalid
+percent escapes in the URI path). SecVec RSS is measured from
+`/proc/<pid>/status` (`VmRSS`) and labeled accordingly. The SecVec target is
+supplementary and never substitutes for an official four-target BlazeHTTP
+report.
+
 ## Performance metrics
 
 For each target, the unified report records:

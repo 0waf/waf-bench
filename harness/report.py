@@ -17,6 +17,7 @@ from . import REPO_ROOT
 from .adapters import docker as docker_utils
 from .adapters import http as http_utils
 from .adapters.base import SITE_TARGET_ORDER, TARGET_ORDER, sha256_file, utc_now
+from .corpus_pack import inspect_corpus_pack, verify_corpus_pack
 from .report_schema import (
     MANIFEST_KIND,
     REPORT_KIND,
@@ -293,6 +294,21 @@ def inspect_blazehttp_corpus(
             },
         },
     }
+
+
+def inspect_external_corpus(
+    corpus_path: Path,
+    *,
+    effective_exclusions: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Build dataset metadata from a self-describing ``.wbcorpus`` pack."""
+
+    path = Path(corpus_path)
+    verify_corpus_pack(path, full=True)
+    return inspect_corpus_pack(
+        path,
+        effective_exclusions=effective_exclusions,
+    )
 
 
 def _cell(value: Any) -> str:
@@ -604,6 +620,82 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         "as zero or as a pass."
     )
     lines.append("")
+
+    external_datasets = [
+        item
+        for item in datasets
+        if isinstance(item, dict) and isinstance(item.get("results"), dict)
+    ]
+    if external_datasets:
+        lines.append("## External test sets")
+        lines.append("")
+        lines.append(
+            "Top-level metrics above remain the BlazeHTTP primary metrics. "
+            "These supplementary datasets use the same conservative HTTP 403 "
+            "classification and replay profile."
+        )
+        lines.append("")
+        for dataset in external_datasets:
+            dataset_name = _cell(dataset.get("name"))
+            lines.append(
+                f"### {dataset_name} ({_cell(dataset.get('version'))})"
+            )
+            lines.append("")
+            lines.append(
+                f"- Projection: {_cell(dataset.get('projection'))}; "
+                f"source: {_cell(dataset.get('source'))}; "
+                f"samples: {_cell(dataset.get('samples'))} "
+                f"({_cell(dataset.get('black'))} black / "
+                f"{_cell(dataset.get('white'))} white)"
+            )
+            sampling = (
+                dataset.get("sampling")
+                if isinstance(dataset.get("sampling"), dict)
+                else None
+            )
+            selected = (
+                dataset.get("selected")
+                if isinstance(dataset.get("selected"), dict)
+                else None
+            )
+            if sampling is not None or selected is not None:
+                parts = []
+                if sampling is not None and sampling.get("limit") is not None:
+                    parts.append(f"limit={_cell(sampling.get('limit'))}")
+                if selected:
+                    parts.append(
+                        "selected="
+                        + ", ".join(
+                            f"{_cell(key)}={_cell(value)}"
+                            for key, value in selected.items()
+                        )
+                    )
+                if parts:
+                    lines.append("- Sampling: " + "; ".join(parts))
+            lines.append("")
+            lines.append(
+                "| Target | Detection | FP rate | Accuracy | RPS | Latency ms | RSS KiB |"
+            )
+            lines.append("| --- | ---: | ---: | ---: | ---: | --- | ---: |")
+            results = dataset.get("results") or {}
+            for target_name in TARGET_ORDER:
+                target_metrics = (
+                    results.get(target_name)
+                    if isinstance(results, dict)
+                    else None
+                )
+                if not isinstance(target_metrics, dict):
+                    target_metrics = {}
+                values = [
+                    _format_metric(target_metrics.get(metric_name), metric_name)
+                    for metric_name in REQUIRED_METRICS
+                ]
+                lines.append(
+                    f"| {target_name} | "
+                    + " | ".join(_cell(value) for value in values)
+                    + " |"
+                )
+            lines.append("")
 
     native = summary.get("native_nginx")
     if isinstance(native, dict):

@@ -14,9 +14,17 @@ harness/targets.py            legacy 0waf image/rules/Pack helpers used by bench
 harness/runtime.py            container, process, port, and measurement helpers
 harness/report_schema.py      report validation, completeness, site index mapping
 harness/report.py             environment capture, corpus hashing, Markdown, bundle I/O
+harness/corpus_pack.py        compact .wbcorpus writer/reader for large corpora
+harness/secvec_target.py      supplementary SecVec HTTP/1.1 target build/lifecycle
+harness/test_sets.py          pinned WCP, SecVec, GoTestWAF fetchers and converters
+harness/test_set_runner.py    standalone external test-set and SecVec target runner
+tools/secvec_http_server.go.tmpl
+                              wrapper exposing pinned SecVec HTTPWorker over TCP
 tools/validate_report.py      strict CLI for summary/manifest/report.md/site-entry
 tools/generate_report.py      recomputes completeness and writes the report bundle
 scripts/targetctl.py          shared lifecycle CLI for all four targets
+scripts/fetch-test-sets.py    fetch/build/verify WCP, SecVec, GoTestWAF packs
+scripts/bench-test-sets.py    run external test sets against WAF or SecVec targets
 schema/                       JSON Schema documents for reports and site import
 reports/                      README + reviewed reports (data added only after audit)
 ```
@@ -47,6 +55,14 @@ ignored run-state directory (`WAF_BENCH_STATE_DIR`, default
 `.data/run-state/`) and persists across CLI invocations until `stop` or
 `cleanup`. Cache and runtime paths are rejected if they point into tracked
 repository paths outside `.data/`.
+
+The supplementary SecVec target is not a `BaseAdapter` and is not part of the
+four-target completeness contract. `harness/secvec_target.py` builds the
+pinned `github.com/yaklang/secvec@v0.4.2` module into a temporary Go HTTP/1.1
+reverse proxy, starts it on a loopback port for the supplementary test-set
+runner, verifies its configured worker lanes and `GOMAXPROCS`, and samples
+its RSS from `/proc`. It is never selected by the formal four-target BlazeHTTP
+suite.
 
 ## Version resolution without hardcoded upstream versions
 

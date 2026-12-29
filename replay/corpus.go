@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -20,18 +23,40 @@ const (
 	exclusionMissingBodyFraming = "missing_body_framing"
 	exclusionURLFragment        = "url_fragment"
 
-	maxSampleBytes           = 64 << 20
+	corpusPackMagic          = "WBCORP01"
+	corpusPackFormat         = "waf-bench-corpus-v1"
+	corpusPackHeaderSize     = 4096
+	corpusPackIndexEntrySize = 24
+
+	maxSampleBytes           = 128 << 20
 	maxKeepaliveRequestBytes = 64 << 10
 	maxKeepaliveHeaderLines  = 128
 	maxKeepaliveHeaderLine   = 16 << 10
 )
 
-// Sample is one raw HTTP request in the external BlazeHTTP corpus.
+// Sample is one raw HTTP request in an external corpus. Packs use PackPath
+// plus Offset/Size; directory corpora use Path.
 type Sample struct {
-	ID    string
-	Path  string
-	Label string
-	Size  int64
+	ID       string
+	Path     string
+	Label    string
+	Size     int64
+	PackPath string
+	Offset   int64
+}
+
+type corpusPackHeader struct {
+	Format         string `json:"format"`
+	Records        int    `json:"records"`
+	Black          int    `json:"black"`
+	White          int    `json:"white"`
+	DataOffset     int64  `json:"data_offset"`
+	DataBytes      int64  `json:"data_bytes"`
+	IdsOffset      int64  `json:"ids_offset"`
+	IdsBytes       int64  `json:"ids_bytes"`
+	IndexOffset    int64  `json:"index_offset"`
+	IndexEntrySize int    `json:"index_entry_size"`
+	FileSize       int64  `json:"file_size"`
 }
 
 type headerLine struct {
@@ -57,8 +82,11 @@ func discoverSamples(root string) ([]Sample, error) {
 	if err != nil {
 		return nil, fmt.Errorf("corpus root: %w", err)
 	}
+	if info.Mode().IsRegular() {
+		return discoverPackSamples(root, info.Size())
+	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("corpus root is not a directory: %s", root)
+		return nil, fmt.Errorf("corpus root is not a directory or corpus pack: %s", root)
 	}
 
 	var samples []Sample
@@ -106,6 +134,126 @@ func discoverSamples(root string) ([]Sample, error) {
 	sort.Slice(samples, func(i, j int) bool {
 		return samples[i].ID < samples[j].ID
 	})
+	return samples, nil
+}
+
+func discoverPackSamples(packPath string, fileSize int64) ([]Sample, error) {
+	file, err := os.Open(packPath)
+	if err != nil {
+		return nil, fmt.Errorf("open corpus pack: %w", err)
+	}
+	defer file.Close()
+
+	if fileSize < int64(12+corpusPackHeaderSize) {
+		return nil, fmt.Errorf("corpus pack is too small: %s", packPath)
+	}
+	prefix := make([]byte, 12)
+	if _, err := io.ReadFull(file, prefix); err != nil {
+		return nil, fmt.Errorf("read corpus pack prefix: %w", err)
+	}
+	if string(prefix[:8]) != corpusPackMagic {
+		return nil, fmt.Errorf("not a waf-bench corpus pack: %s", packPath)
+	}
+	headerLen := int(binary.BigEndian.Uint32(prefix[8:12]))
+	if headerLen != corpusPackHeaderSize {
+		return nil, fmt.Errorf("unsupported corpus pack header length: %d", headerLen)
+	}
+	rawHeader := make([]byte, headerLen)
+	if _, err := io.ReadFull(file, rawHeader); err != nil {
+		return nil, fmt.Errorf("read corpus pack header: %w", err)
+	}
+	var header corpusPackHeader
+	if err := json.Unmarshal(bytes.TrimRight(rawHeader, " "), &header); err != nil {
+		return nil, fmt.Errorf("decode corpus pack header: %w", err)
+	}
+	if header.Format != corpusPackFormat {
+		return nil, fmt.Errorf("unsupported corpus pack format: %q", header.Format)
+	}
+	if header.Records <= 0 {
+		return nil, errors.New("corpus pack has no records")
+	}
+	if header.Black < 0 || header.White < 0 ||
+		header.Black > header.Records || header.White > header.Records ||
+		header.Records-header.Black != header.White {
+		return nil, errors.New("corpus pack label counts are inconsistent")
+	}
+	if header.IndexEntrySize != corpusPackIndexEntrySize {
+		return nil, fmt.Errorf("unsupported corpus pack index entry size: %d", header.IndexEntrySize)
+	}
+	if header.DataOffset < int64(12+corpusPackHeaderSize) ||
+		header.DataBytes < 0 ||
+		header.IdsBytes < 0 ||
+		header.DataOffset > fileSize ||
+		header.DataBytes > fileSize-header.DataOffset ||
+		header.FileSize != fileSize {
+		return nil, errors.New("corpus pack sections are inconsistent")
+	}
+	idsOffset := header.DataOffset + header.DataBytes
+	if header.IdsOffset != idsOffset || header.IdsBytes > fileSize-idsOffset {
+		return nil, errors.New("corpus pack sections are inconsistent")
+	}
+	indexOffset := idsOffset + header.IdsBytes
+	if header.IndexOffset != indexOffset || header.IndexOffset > fileSize {
+		return nil, errors.New("corpus pack sections are inconsistent")
+	}
+	expectedIndexBytes := fileSize - header.IndexOffset
+	if expectedIndexBytes <= 0 ||
+		expectedIndexBytes%corpusPackIndexEntrySize != 0 ||
+		expectedIndexBytes/corpusPackIndexEntrySize != int64(header.Records) {
+		return nil, errors.New("corpus pack index section does not cover the file")
+	}
+	if header.IdsBytes > 1<<31 {
+		return nil, errors.New("corpus pack ids section is too large")
+	}
+	if expectedIndexBytes > maxSampleBytes {
+		return nil, fmt.Errorf("corpus pack index exceeds %d bytes", maxSampleBytes)
+	}
+
+	idBlob := make([]byte, header.IdsBytes)
+	if _, err := file.ReadAt(idBlob, header.IdsOffset); err != nil {
+		return nil, fmt.Errorf("read corpus pack ids: %w", err)
+	}
+	indexBytes := make([]byte, expectedIndexBytes)
+	if _, err := file.ReadAt(indexBytes, header.IndexOffset); err != nil {
+		return nil, fmt.Errorf("read corpus pack index: %w", err)
+	}
+
+	samples := make([]Sample, 0, header.Records)
+	for i := 0; i < header.Records; i++ {
+		entry := indexBytes[i*corpusPackIndexEntrySize : (i+1)*corpusPackIndexEntrySize]
+		dataOffset := binary.BigEndian.Uint64(entry[0:8])
+		dataLength := binary.BigEndian.Uint32(entry[8:12])
+		idOffset := binary.BigEndian.Uint32(entry[12:16])
+		idLength := binary.BigEndian.Uint32(entry[16:20])
+		labelByte := entry[20]
+		if labelByte > 1 {
+			return nil, fmt.Errorf("corpus pack record %d has invalid label byte %d", i, labelByte)
+		}
+		if dataLength == 0 || int64(dataLength) > maxSampleBytes {
+			return nil, fmt.Errorf("corpus pack record %d has invalid length %d", i, dataLength)
+		}
+		if idLength == 0 || int64(idOffset)+int64(idLength) > int64(len(idBlob)) {
+			return nil, fmt.Errorf("corpus pack record %d has invalid id range", i)
+		}
+		if dataOffset > uint64(header.DataBytes) ||
+			uint64(dataLength) > uint64(header.DataBytes)-dataOffset {
+			return nil, fmt.Errorf("corpus pack record %d has invalid data range", i)
+		}
+		idStart := int(idOffset)
+		idEnd := idStart + int(idLength)
+		label := labelWhite
+		if labelByte == 1 {
+			label = labelBlack
+		}
+		samples = append(samples, Sample{
+			ID:       string(idBlob[idStart:idEnd]),
+			Path:     packPath,
+			Label:    label,
+			Size:     int64(dataLength),
+			PackPath: packPath,
+			Offset:   header.DataOffset + int64(dataOffset),
+		})
+	}
 	return samples, nil
 }
 
@@ -207,6 +355,65 @@ func readSampleFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("sample exceeds %d bytes: %s", maxSampleBytes, path)
 	}
 	return data, nil
+}
+
+func readSampleAt(file *os.File, path string, offset, size int64) ([]byte, error) {
+	if offset < 0 || size <= 0 || size > maxSampleBytes {
+		return nil, fmt.Errorf("invalid corpus pack range for %s: offset=%d size=%d", path, offset, size)
+	}
+	data := make([]byte, size)
+	read, err := file.ReadAt(data, offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if int64(read) != size {
+		return nil, fmt.Errorf("short corpus pack read for %s: got %d, want %d", path, read, size)
+	}
+	return data, nil
+}
+
+type sampleLoader struct {
+	pack     *os.File
+	packPath string
+}
+
+func newSampleLoader(samples []Sample) (*sampleLoader, error) {
+	packPath := ""
+	for _, sample := range samples {
+		if sample.PackPath == "" {
+			continue
+		}
+		if packPath == "" {
+			packPath = sample.PackPath
+		} else if sample.PackPath != packPath {
+			return nil, errors.New("selected samples span multiple corpus packs")
+		}
+	}
+	if packPath == "" {
+		return &sampleLoader{}, nil
+	}
+	file, err := os.Open(packPath)
+	if err != nil {
+		return nil, fmt.Errorf("open corpus pack: %w", err)
+	}
+	return &sampleLoader{pack: file, packPath: packPath}, nil
+}
+
+func (l *sampleLoader) close() {
+	if l != nil && l.pack != nil {
+		_ = l.pack.Close()
+		l.pack = nil
+	}
+}
+
+func (l *sampleLoader) read(sample Sample) ([]byte, error) {
+	if sample.PackPath == "" {
+		return readSampleFile(sample.Path)
+	}
+	if l == nil || l.pack == nil || sample.PackPath != l.packPath {
+		return nil, fmt.Errorf("corpus pack is not open for %s", sample.PackPath)
+	}
+	return readSampleAt(l.pack, sample.PackPath, sample.Offset, sample.Size)
 }
 
 func fallbackRequestLine(line []byte) (method, target, version []byte) {
@@ -732,12 +939,17 @@ func selectKeepaliveSamples(samples []Sample, maxTotal int) ([]KeepaliveSample, 
 	if maxTotal <= 0 {
 		return nil, errors.New("keepalive sample count must be positive")
 	}
+	loader, err := newSampleLoader(samples)
+	if err != nil {
+		return nil, err
+	}
+	defer loader.close()
 	var black, white []KeepaliveSample
 	for _, sample := range samples {
 		if sample.Size > maxKeepaliveRequestBytes {
 			continue
 		}
-		raw, err := readSampleFile(sample.Path)
+		raw, err := loader.read(sample)
 		if err != nil {
 			return nil, fmt.Errorf("read corpus sample %s: %w", sample.ID, err)
 		}

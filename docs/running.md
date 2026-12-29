@@ -222,10 +222,12 @@ self-signed console configuration through `WAF_BENCH_SAFELINE_TLS_CA`,
 
 Useful options:
 
-- `--concurrency` (default 64), `--runs` (default 1), `--warmup` (default 0),
-  `--timeout` (default 30s), `--nginx-workers` (default 8; applied to all four
-  targets; the run aborts if observed worker counts are unreadable or do not
-  match, and the observed counts are recorded in report provenance).
+- `--concurrency` (default 64 for this four-target BlazeHTTP suite; the
+  supplementary `bench-test-sets.py` runner defaults to 8 for its 8-thread
+  comparison), `--runs` (default 1), `--warmup` (default 0), `--timeout`
+  (default 30s), `--nginx-workers` (default 8; applied to all four targets;
+  the run aborts if observed worker counts are unreadable or do not match,
+  and the observed counts are recorded in report provenance).
 - Benchmarks normalize `client_body_buffer_size=20m`,
   `client_header_buffer_size=8k`, and `large_client_header_buffers=4 64k`
   across targets (and keep upstream keep-alive pools of 128 where target
@@ -243,8 +245,15 @@ Useful options:
   (sets `WAF_BENCH_SAFELINE_TRUST_COMPOSE=1`); the same security-policy
   validation runs either way.
 - `--raw-dir DIR` keeps raw replay and synthetic JSON files outside the
-  repository (or under `.data/`) for review (`<target>.json` and
-  `<target>-synthetic.json`).
+  repository (or under `.data/`) for review (`<target>.json`,
+  `<target>-<extra-name>.json`, and `<target>-synthetic.json`).
+- `--extra-corpus NAME=PATH` (repeatable) adds a supplementary `.wbcorpus`
+  test set. Each target replays it after BlazeHTTP; metrics are recorded in
+  `datasets[].results`, while top-level metrics and completeness remain
+  BlazeHTTP-primary.
+- `--extra-limit N` applies a deterministic proportional sample limit to every
+  extra corpus per target for local smoke runs; the limit and selected counts
+  are recorded in the report.
 - `--output-dir DIR` and `--report-path REL` control the bundle location and
   the `reportPath` embedded in `site-entry.json`.
 
@@ -252,6 +261,82 @@ The suite writes a complete report only after all four targets pass smoke,
 replay, and memory sampling. If a target fails or resolution evidence is
 missing, it exits non-zero and does not claim a complete report. Generated
 report directories stay git-ignored until reviewed and deliberately added.
+
+## External test sets and SecVec target
+
+Fetch the pinned upstream inputs into ignored `.data/sources/` and build local
+`.wbcorpus` packs under `.data/corpora/`:
+
+```sh
+python3 scripts/fetch-test-sets.py list
+python3 scripts/fetch-test-sets.py fetch all
+python3 scripts/fetch-test-sets.py build gotestwaf
+python3 scripts/fetch-test-sets.py build wcp
+python3 scripts/fetch-test-sets.py build secvec
+python3 scripts/fetch-test-sets.py verify .data/corpora/wcp.wbcorpus --full
+```
+
+For a fast local iteration, build a sampled WCP pack (`--max-per-label 1000`)
+or use `--limit N` in the runner. Sampling is deterministic and recorded in
+the report. WCP and GoTestWAF are the default test sets; the SecVec wild
+payload pack is optional and separate from the SecVec target.
+
+Run WCP and GoTestWAF against 0waf and the SecVec full-HTTP target with 8
+client connections and 8 target workers. Nginx-based targets use 8 verified
+`worker_processes`; SecVec uses 8 `HTTPWorker` lanes with `GOMAXPROCS=8`:
+
+```sh
+python3 scripts/bench-test-sets.py \
+  --datasets wcp,gotestwaf \
+  --targets 0waf,secvec \
+  --rules /path/to/rules.json \
+  --concurrency 8 \
+  --nginx-workers 8 \
+  --output-dir .data/test-set-runs/2026-01-01-local-0waf-secvec
+```
+
+SecVec-only runs do not need `--rules`:
+
+```sh
+python3 scripts/bench-test-sets.py \
+  --datasets wcp,gotestwaf \
+  --targets secvec \
+  --concurrency 8 \
+  --nginx-workers 8 \
+  --output-dir .data/test-set-runs/2026-01-01-local-secvec
+```
+
+Use `--targets all` for 0waf, SafeLine CE, Baota aaWAF, ModSecurity + OWASP
+CRS, and SecVec. Use `--limit N` for a deterministic proportional sample.
+`--secvec-block-mode alert` (default) blocks on SecVec's native
+`DetectionResult.Alert`; `--secvec-block-mode would_block` selects the
+stricter shadow policy. `--secvec-max-request-bytes` defaults to 16 MiB and
+returns 413 for larger requests. The SecVec proxy mirrors the Nginx benchmark
+header limits (64 KiB request line/header line, 256 KiB total); an oversized
+request line returns 414 and an invalid URI-path percent escape returns 400.
+
+To include external packs in the formal four-target report instead, pass
+repeatable `--extra-corpus NAME=PATH` to `scripts/bench-four-targets.py` (or
+`scripts/bench-release.py`):
+
+```sh
+python3 scripts/bench-four-targets.py \
+  --corpus .data/blazehttp/testcases \
+  --extra-corpus wcp=.data/corpora/wcp.wbcorpus \
+  --extra-corpus gotestwaf=.data/corpora/gotestwaf.wbcorpus \
+  --extra-limit 2000 \
+  --rules /path/to/rules.json \
+  --output-dir reports/<run-id>
+```
+
+`scripts/bench-test-sets.py` writes a separate `summary.json` / `report.md` /
+`manifest.json` bundle with `formal_report: false` and
+`site_importable: false`; it is not a substitute for a complete BlazeHTTP
+four-target report. The SecVec target is built from the pinned
+`github.com/yaklang/secvec@v0.4.2` module at run time; no SecVec source,
+models, or binary is copied into the repository. See
+[test-sets.md](test-sets.md) for pins, licenses, projections, fairness
+details, and limitations.
 
 ## Native Nginx baseline
 

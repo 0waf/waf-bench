@@ -1,0 +1,265 @@
+// Command waf-bench-gotestwaf-export materializes GoTestWAF's configured
+// HTTP/1.1 requests without sending them to a target.
+//
+// waf-bench copies this file into a local, pinned GoTestWAF checkout so it can
+// use GoTestWAF's own YAML loader, encoders, and placeholders through internal
+// package imports. GoTestWAF's crypto-random parameter names, header names,
+// SOAP element names, and multipart boundaries are replaced with deterministic
+// tokens of the same length so repeated corpus builds are byte-identical.
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/viper"
+	"github.com/wallarm/gotestwaf/internal/config"
+	"github.com/wallarm/gotestwaf/internal/db"
+	"github.com/wallarm/gotestwaf/internal/payload"
+	gtwplaceholder "github.com/wallarm/gotestwaf/internal/payload/placeholder"
+	"github.com/wallarm/gotestwaf/internal/scanner/types"
+)
+
+type exportedRequest struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	RequestB64  string `json:"request_b64"`
+	TestSet     string `json:"test_set"`
+	TestCase    string `json:"test_case"`
+	Encoder     string `json:"encoder"`
+	Placeholder string `json:"placeholder"`
+	Type        string `json:"type"`
+	Skipped     bool   `json:"skipped,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+const (
+	deterministicToken10 = "0123456789"
+	deterministicToken60 = "012345678901234567890123456789012345678901234567890123456789"
+)
+
+var (
+	hex10Pattern     = regexp.MustCompile(`(?i)^[0-9a-f]{10}$`)
+	hex60Pattern     = regexp.MustCompile(`(?i)^[0-9a-f]{60}$`)
+	soapOpenPattern  = regexp.MustCompile(`<ab[0-9a-f]{10}>`)
+	soapClosePattern = regexp.MustCompile(`</ab[0-9a-f]{10}>`)
+	formNamePattern  = regexp.MustCompile(`(?i)Content-Disposition: form-data; name="[0-9a-f]{10}"`)
+)
+
+func normalizeRandomizedPlaceholder(req *http.Request, placeholderName string) error {
+	switch placeholderName {
+	case "URLParam":
+		raw := req.URL.RawQuery
+		if raw == "" {
+			return nil
+		}
+		segments := strings.Split(raw, "&")
+		for i, segment := range segments {
+			eq := strings.IndexByte(segment, '=')
+			if eq > 0 && hex10Pattern.MatchString(segment[:eq]) {
+				segments[i] = deterministicToken10 + segment[eq:]
+				req.URL.RawQuery = strings.Join(segments, "&")
+				break
+			}
+		}
+		return nil
+	case "Header":
+		for key, values := range req.Header {
+			if strings.HasPrefix(key, "X-") && hex10Pattern.MatchString(key[2:]) {
+				delete(req.Header, key)
+				req.Header["X-"+deterministicToken10] = values
+				break
+			}
+		}
+		return nil
+	case "HTMLForm", "JSONRequest", "SOAPBody", "HTMLMultipartForm":
+		if req.Body == nil {
+			return nil
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return err
+		}
+		_ = req.Body.Close()
+		switch placeholderName {
+		case "HTMLForm":
+			if len(body) >= 11 && body[10] == '=' && hex10Pattern.MatchString(string(body[:10])) {
+				body = append([]byte(deterministicToken10+"="), body[11:]...)
+			}
+		case "JSONRequest":
+			prefix := `{"test": true, "`
+			if strings.HasPrefix(string(body), prefix) {
+				rest := string(body[len(prefix):])
+				if len(rest) >= 11 && rest[10] == '"' && hex10Pattern.MatchString(rest[:10]) {
+					body = []byte(prefix + deterministicToken10 + rest[10:])
+				}
+			}
+		case "SOAPBody":
+			body = soapOpenPattern.ReplaceAll(body, []byte("<ab"+deterministicToken10+">"))
+			body = soapClosePattern.ReplaceAll(body, []byte("</ab"+deterministicToken10+">"))
+		case "HTMLMultipartForm":
+			contentType := req.Header.Get("Content-Type")
+			for _, part := range strings.Split(contentType, ";") {
+				part = strings.TrimSpace(part)
+				if !strings.HasPrefix(part, "boundary=") {
+					continue
+				}
+				boundary := strings.Trim(part[len("boundary="):], `"`)
+				if hex60Pattern.MatchString(boundary) {
+					body = bytes.ReplaceAll(body, []byte(boundary), []byte(deterministicToken60))
+					req.Header.Set("Content-Type", strings.ReplaceAll(contentType, boundary, deterministicToken60))
+				}
+				break
+			}
+			body = formNamePattern.ReplaceAll(
+				body,
+				[]byte(`Content-Disposition: form-data; name="`+deterministicToken10+`"`),
+			)
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.ContentLength = int64(len(body))
+		req.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(body)), nil
+		}
+	}
+	return nil
+}
+
+func main() {
+	testCasesPath := flag.String("testcases", "testcases", "GoTestWAF testcases directory")
+	configPath := flag.String("config", "config.yaml", "GoTestWAF config YAML")
+	outPath := flag.String("out", "", "output JSONL path")
+	flag.Parse()
+	if *outPath == "" {
+		fmt.Fprintln(os.Stderr, "--out is required")
+		os.Exit(2)
+	}
+
+	v := viper.New()
+	v.SetConfigFile(*configPath)
+	if err := v.ReadInConfig(); err != nil {
+		fmt.Fprintf(os.Stderr, "read config: %v\n", err)
+		os.Exit(1)
+	}
+	var cfg config.Config
+	if err := v.Unmarshal(&cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "unmarshal config: %v\n", err)
+		os.Exit(1)
+	}
+	cfg.TestCasesPath = *testCasesPath
+
+	testCases, err := db.LoadTestCases(&cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load testcases: %v\n", err)
+		os.Exit(1)
+	}
+
+	out, err := os.Create(*outPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create output: %v\n", err)
+		os.Exit(1)
+	}
+	defer out.Close()
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+
+	ordinal := 0
+	exported := 0
+	skipped := 0
+	for _, tc := range testCases {
+		for _, payloadText := range tc.Payloads {
+			for _, encoderName := range tc.Encoders {
+				for _, ph := range tc.Placeholders {
+					ordinal++
+					id := fmt.Sprintf("gotestwaf/%s/%s/%04d/%s/%s", tc.Set, tc.Name, ordinal, encoderName, ph.Name)
+					label := "black"
+					if !tc.IsTruePositive {
+						label = "white"
+					}
+					rec := exportedRequest{
+						ID: id, Label: label, TestSet: tc.Set, TestCase: tc.Name,
+						Encoder: encoderName, Placeholder: ph.Name, Type: tc.Type,
+					}
+					if ph.Name == gtwplaceholder.DefaultGRPC.GetName() {
+						rec.Skipped = true
+						rec.Reason = "gRPC placeholder requires a gRPC endpoint; excluded from HTTP/1.1 corpus"
+						skipped++
+						if err := enc.Encode(rec); err != nil {
+							fmt.Fprintf(os.Stderr, "write output: %v\n", err)
+							os.Exit(1)
+						}
+						continue
+					}
+					info := &payload.PayloadInfo{
+						Payload:           payloadText,
+						EncoderName:       encoderName,
+						PlaceholderName:   ph.Name,
+						PlaceholderConfig: ph.Config,
+					}
+					reqWrapper, err := info.GetRequest("http://waf-bench.invalid", types.GoHTTPClient)
+					if err != nil {
+						rec.Skipped = true
+						rec.Reason = err.Error()
+						skipped++
+						if encErr := enc.Encode(rec); encErr != nil {
+							fmt.Fprintf(os.Stderr, "write output: %v\n", encErr)
+							os.Exit(1)
+						}
+						continue
+					}
+					httpReq := reqWrapper.(*types.GoHTTPRequest).Req
+					isUA := ph.Name == gtwplaceholder.DefaultUserAgent.GetName()
+					for header, value := range cfg.HTTPHeaders {
+						if strings.EqualFold(header, gtwplaceholder.UAHeader) && isUA {
+							continue
+						}
+						if httpReq.Header.Get(header) == "" {
+							httpReq.Header.Set(header, value)
+						}
+					}
+					if host := cfg.HTTPHeaders["Host"]; host != "" {
+						httpReq.Host = host
+					}
+					if err := normalizeRandomizedPlaceholder(httpReq, ph.Name); err != nil {
+						rec.Skipped = true
+						rec.Reason = err.Error()
+						skipped++
+						if encErr := enc.Encode(rec); encErr != nil {
+							fmt.Fprintf(os.Stderr, "write output: %v\n", encErr)
+							os.Exit(1)
+						}
+						continue
+					}
+					var buf bytes.Buffer
+					if err := httpReq.Write(&buf); err != nil {
+						rec.Skipped = true
+						rec.Reason = err.Error()
+						skipped++
+						if encErr := enc.Encode(rec); encErr != nil {
+							fmt.Fprintf(os.Stderr, "write output: %v\n", encErr)
+							os.Exit(1)
+						}
+						continue
+					}
+					rec.RequestB64 = base64.StdEncoding.EncodeToString(buf.Bytes())
+					exported++
+					if err := enc.Encode(rec); err != nil {
+						fmt.Fprintf(os.Stderr, "write output: %v\n", err)
+						os.Exit(1)
+					}
+				}
+			}
+		}
+	}
+	fmt.Fprintf(os.Stderr, "exported HTTP requests=%d skipped=%d total combinations=%d\n", exported, skipped, ordinal)
+}

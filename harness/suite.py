@@ -27,12 +27,18 @@ from typing import Any, Mapping
 from . import POLICY_FIXTURE, REPO_ROOT, log, targets
 from . import runtime as harness
 from .adapters import TARGET_ORDER, TARGET_TO_SITE, ResolveOptions, get_adapter
+from .corpus_pack import (
+    CorpusPackError,
+    read_corpus_pack_header,
+    verify_corpus_pack,
+)
 from .errors import PerfFailure, PerfSkip, UsageError
 from .net import allocate_ports as net_allocate_ports
 from .proc import run_command
 from .report import (
     collect_environment,
     inspect_blazehttp_corpus,
+    inspect_external_corpus,
     write_report_bundle,
 )
 from .synthetic import (
@@ -75,6 +81,8 @@ _MEMORY_UNITS_TO_KIB = {
     "TB": (1000.0**4) / 1024.0,
     "TIB": 1024.0**3,
 }
+_EXTRA_CORPUS_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_RESERVED_EXTRA_CORPUS_NAMES = frozenset({"synthetic"})
 
 
 @dataclass
@@ -99,7 +107,17 @@ class SuiteSettings:
     upstream_description: str = DEFAULT_UPSTREAM_DESCRIPTION
     raw_dir: Path | None = None
     use_cache: bool = False
+    extra_corpora: tuple[tuple[str, Path], ...] = ()
+    extra_limit: int | None = None
     env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
+
+
+@dataclass
+class ExtraMeasurement:
+    name: str
+    metrics: dict[str, Any]
+    raw_summary: dict[str, Any]
+    raw_sha256: str
 
 
 @dataclass
@@ -114,6 +132,7 @@ class TargetMeasurement:
     synthetic: dict[str, Any] | None = None
     synthetic_peak_rss_kib: float | None = None
     synthetic_sha256: str = ""
+    extra_measurements: dict[str, ExtraMeasurement] = field(default_factory=dict)
 
 
 @dataclass
@@ -273,6 +292,8 @@ def metrics_from_replay(
     *,
     rss_kib: float,
     rss_containers: list[str],
+    rss_pids: list[int] | None = None,
+    scenario_label: str = "BlazeHTTP full-corpus keep-alive replay",
 ) -> dict[str, Any]:
     """Convert a replay JSON report plus RSS sample into report metrics."""
 
@@ -334,7 +355,21 @@ def metrics_from_replay(
     rss_value = float(rss_kib)
     if not math.isfinite(rss_value) or rss_value <= 0:
         raise PerfFailure(
-            "no positive container memory sample was collected for the target"
+            "no positive target memory sample was collected"
+        )
+    rss_metric: dict[str, Any] = {
+        "status": "measured",
+        "value": round(rss_value, 3),
+        "containers": list(rss_containers),
+    }
+    if rss_pids:
+        rss_metric["processes"] = [int(pid) for pid in rss_pids]
+        rss_metric["method"] = (
+            "peak VmRSS sum sampled from /proc/<pid>/status during the replay"
+        )
+    else:
+        rss_metric["method"] = (
+            "peak sum of docker stats MemUsage sampled during the replay"
         )
     return {
         "detection": {
@@ -358,29 +393,59 @@ def metrics_from_replay(
         "rps": {
             "status": "measured",
             "value": rps_value,
-            "scenario": "BlazeHTTP full-corpus keep-alive replay",
+            "scenario": scenario_label,
         },
         "latency_ms": {
             "status": "measured",
             "value": {key: _median(values) for key, values in latency_values.items()},
-            "scenario": "BlazeHTTP full-corpus keep-alive replay",
+            "scenario": scenario_label,
         },
-        "rss_kib": {
-            "status": "measured",
-            "value": round(rss_value, 3),
-            "containers": list(rss_containers),
-            "method": (
-                "peak sum of docker stats MemUsage sampled during the replay"
-            ),
-        },
+        "rss_kib": rss_metric,
     }
 
 
-class RssSampler:
-    """Sample container memory during a replay and keep the peak total."""
+def _scenario_label(dataset_name: str, *, full: bool) -> str:
+    qualifier = "full-corpus" if full else "sampled"
+    return f"{dataset_name} {qualifier} keep-alive replay"
 
-    def __init__(self, containers: list[str], *, interval: float = 1.0) -> None:
+
+def parse_proc_status_rss_kib(text: str) -> float | None:
+    for line in text.splitlines():
+        if not line.startswith("VmRSS:"):
+            continue
+        parts = line.split()
+        if len(parts) < 3 or parts[2] != "kB":
+            return None
+        try:
+            value = float(parts[1])
+        except ValueError:
+            return None
+        return value if math.isfinite(value) and value >= 0 else None
+    return None
+
+
+def read_process_rss_kib(pid: int) -> float | None:
+    try:
+        text = Path(f"/proc/{int(pid)}/status").read_text(
+            encoding="utf-8", errors="replace"
+        )
+    except OSError:
+        return None
+    return parse_proc_status_rss_kib(text)
+
+
+class RssSampler:
+    """Sample container or process memory during a replay and keep the peak."""
+
+    def __init__(
+        self,
+        containers: list[str],
+        *,
+        pids: list[int] | None = None,
+        interval: float = 1.0,
+    ) -> None:
         self.containers = [name for name in containers if name]
+        self.pids = [int(pid) for pid in (pids or []) if int(pid) > 0]
         self.interval = interval
         self.samples: list[float] = []
         self.errors: list[str] = []
@@ -389,40 +454,54 @@ class RssSampler:
         self._thread: threading.Thread | None = None
 
     def sample_once(self) -> None:
-        if not self.containers:
-            self.errors.append("no container names configured for RSS sampling")
-            return
-        result = run_command(
-            [
-                "docker",
-                "stats",
-                "--no-stream",
-                "--format",
-                "{{.Name}}\t{{.MemUsage}}",
-                *self.containers,
-            ],
-            timeout=30,
-        )
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip()[-200:]
+        if not self.containers and not self.pids:
             with self._lock:
-                self.errors.append(detail or "docker stats failed")
+                self.errors.append(
+                    "no container names or process IDs configured for RSS sampling"
+                )
             return
         total = 0.0
         found = False
-        for line in result.stdout.splitlines():
-            if "\t" in line:
-                name, usage = line.split("\t", 1)
+        if self.containers:
+            result = run_command(
+                [
+                    "docker",
+                    "stats",
+                    "--no-stream",
+                    "--format",
+                    "{{.Name}}\t{{.MemUsage}}",
+                    *self.containers,
+                ],
+                timeout=30,
+            )
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout).strip()[-200:]
+                with self._lock:
+                    self.errors.append(detail or "docker stats failed")
             else:
-                parts = line.split(None, 1)
-                if len(parts) != 2:
-                    continue
-                name, usage = parts
-            if not name.strip():
-                continue
-            memory = usage.split("/", 1)[0].strip()
-            kib = parse_memory_kib(memory)
+                for line in result.stdout.splitlines():
+                    if "\t" in line:
+                        name, usage = line.split("\t", 1)
+                    else:
+                        parts = line.split(None, 1)
+                        if len(parts) != 2:
+                            continue
+                        name, usage = parts
+                    if not name.strip():
+                        continue
+                    memory = usage.split("/", 1)[0].strip()
+                    kib = parse_memory_kib(memory)
+                    if kib is None:
+                        continue
+                    total += kib
+                    found = True
+        for pid in self.pids:
+            kib = read_process_rss_kib(pid)
             if kib is None:
+                with self._lock:
+                    self.errors.append(
+                        f"could not read VmRSS for process {pid}"
+                    )
                 continue
             total += kib
             found = True
@@ -647,6 +726,248 @@ def _target_options(
     )
 
 
+class RunningTarget:
+    """Context manager for one prepared and started WAF target."""
+
+    def __init__(
+        self,
+        target_id: str,
+        settings: SuiteSettings,
+        context: SuiteContext,
+    ) -> None:
+        if target_id not in TARGET_ORDER:
+            raise UsageError(f"unknown target: {target_id}")
+        self.target_id = target_id
+        self.settings = settings
+        self.context = context
+        self.adapter: Any = None
+        self.options: Any = None
+        self.prepared: dict[str, Any] | None = None
+        self.upstream: harness.BackgroundProcess | None = None
+        self.target_port = 0
+        self.upstream_port = 0
+        self.upstream_host = "127.0.0.1"
+        self.resolution: dict[str, Any] = {}
+        self.rss_containers: list[str] = []
+        self.worker_processes: int | None = None
+        self.base_url = ""
+
+    def __enter__(self) -> "RunningTarget":
+        self.adapter = get_adapter(self.target_id)
+        self.target_port = allocate_port(bind="127.0.0.1")
+        if self.target_id == "safeline":
+            if self.context.lan_ip is None:
+                self.context.lan_ip = local_ipv4()
+            self.upstream_host = self.context.lan_ip
+        self.upstream_port = allocate_port(bind=self.upstream_host)
+        ssl_port = (
+            allocate_port(bind="127.0.0.1")
+            if self.target_id == "nginx-modsecurity"
+            else None
+        )
+        extra: dict[str, Any] = {}
+        if self.target_id == "safeline":
+            extra["mgt_port"] = allocate_port(bind="127.0.0.1")
+        if self.target_id == "baota-aawaf":
+            extra["mysql_port"] = allocate_port(bind="127.0.0.1")
+        self.options = _target_options(
+            self.target_id,
+            self.settings,
+            target_port=self.target_port,
+            upstream_port=self.upstream_port,
+            ssl_port=ssl_port,
+            extra=extra,
+        )
+        try:
+            log(f"[{self.target_id}] preparing and resolving target")
+            self.prepared = self.adapter.prepare(self.options)
+            resolution = self.prepared.get("resolution")
+            if not isinstance(resolution, dict):
+                raise PerfFailure(
+                    f"[{self.target_id}] prepare returned no resolution"
+                )
+            missing = resolution.get("missing_evidence")
+            if missing:
+                raise PerfFailure(
+                    f"[{self.target_id}] resolution is missing required evidence: "
+                    + ", ".join(str(item) for item in missing)
+                )
+            self.resolution = resolution
+            if self.target_id == "0waf":
+                image_ref = str((resolution.get("image") or {}).get("ref") or "")
+                if not image_ref:
+                    raise PerfFailure("0waf resolution has no image reference")
+                pack_path = build_0waf_pack(
+                    image_ref,
+                    rules_path=self.settings.rules_path,
+                    work_dir=self.context.work_dir / "pack-0waf",
+                )
+                self.options.extra["pack_path"] = str(pack_path)
+            if self.target_id in {"safeline", "baota-aawaf"}:
+                self.options.extra["site_port"] = self.target_port
+                self.options.extra["upstream_url"] = (
+                    f"http://{self.upstream_host}:{self.upstream_port}"
+                )
+
+            log(
+                f"[{self.target_id}] starting disposable upstream on "
+                f"{self.upstream_host}:{self.upstream_port}"
+            )
+            if self.upstream_host not in {"127.0.0.1", "::1"}:
+                log(
+                    f"[{self.target_id}] SafeLine console rejects loopback upstreams; "
+                    f"upstream is bound to {self.upstream_host}:{self.upstream_port} for "
+                    "this run only. Restrict host-network access with a firewall "
+                    "or run the benchmark on an isolated workstation/network."
+                )
+            self.upstream = start_disposable_upstream(
+                self.context.upstream_bin,
+                host=self.upstream_host,
+                port=self.upstream_port,
+                work_dir=self.context.work_dir,
+                label=self.target_id,
+            )
+
+            log(
+                f"[{self.target_id}] starting target on port {self.target_port} "
+                f"(management ports: {extra})"
+            )
+            started = self.adapter.start(self.options)
+            self.rss_containers = select_rss_containers(self.target_id, started)
+            if not self.rss_containers:
+                raise PerfFailure(
+                    f"[{self.target_id}] start returned no container names"
+                )
+            self.base_url = f"http://127.0.0.1:{self.target_port}"
+            wait_for_target_smoke(self.base_url)
+            self.worker_processes = observe_worker_processes(self.target_id, started)
+            if self.worker_processes is None:
+                raise PerfFailure(
+                    f"[{self.target_id}] could not observe worker processes; "
+                    "refusing to measure an unverified worker count"
+                )
+            if self.worker_processes != self.settings.nginx_workers:
+                raise PerfFailure(
+                    f"[{self.target_id}] observed {self.worker_processes} worker processes, "
+                    f"expected {self.settings.nginx_workers}"
+                )
+            log(
+                f"[{self.target_id}] observed {self.worker_processes} worker processes"
+            )
+            return self
+        except BaseException:
+            self._cleanup(raise_on_failure=False)
+            raise
+
+    def _cleanup(self, *, raise_on_failure: bool) -> None:
+        cleanup_failed = False
+        if self.prepared is not None:
+            try:
+                self.adapter.cleanup(self.options)
+            except Exception as exc:  # noqa: BLE001 - cleanup best effort
+                cleanup_failed = True
+                log(f"[{self.target_id}] cleanup warning: {exc}")
+        if self.upstream is not None:
+            try:
+                self.upstream.stop()
+            except Exception as exc:  # noqa: BLE001 - cleanup best effort
+                cleanup_failed = True
+                log(f"[{self.target_id}] upstream stop warning: {exc}")
+        if raise_on_failure and cleanup_failed:
+            raise PerfFailure(
+                f"[{self.target_id}] cleanup did not complete cleanly"
+            )
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self._cleanup(raise_on_failure=exc_type is None)
+
+
+def _replay_corpus(
+    target_id: str,
+    *,
+    corpus_path: Path,
+    raw_path: Path,
+    settings: SuiteSettings,
+    context: SuiteContext,
+    target_port: int,
+    rss_containers: list[str],
+    rss_pids: list[int] | None = None,
+    corpus_label: str,
+    scenario_name: str,
+    log_label: str | None = None,
+    limit: int | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    if limit is not None and limit <= 0:
+        raise PerfFailure("replay limit must be positive")
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    sampler = (
+        RssSampler(rss_containers, pids=rss_pids)
+        if rss_pids
+        else RssSampler(rss_containers)
+    )
+    sampler.sample_once()
+    sampler.start()
+    log(
+        f"[{target_id}] running {log_label or corpus_label} replay "
+        f"(concurrency={settings.concurrency}, runs={settings.runs}, "
+        f"warmup={settings.warmup}, timeout={settings.timeout})"
+    )
+    replay_cmd = [
+        str(context.replay_bin),
+        "--corpus",
+        str(corpus_path),
+        "--target",
+        f"127.0.0.1:{target_port}",
+        "--concurrency",
+        str(settings.concurrency),
+        "--runs",
+        str(settings.runs),
+        "--warmup",
+        str(settings.warmup),
+        "--timeout",
+        settings.timeout,
+        "--out",
+        str(raw_path),
+    ]
+    if limit is not None:
+        replay_cmd.extend(["--limit", str(limit)])
+    try:
+        replay_result = run_command(replay_cmd, timeout=7200)
+    finally:
+        sampler.stop()
+        sampler.sample_once()
+    if replay_result.returncode != 0:
+        detail = (replay_result.stderr or replay_result.stdout).strip()[-600:]
+        raise PerfFailure(
+            f"[{target_id}] {corpus_label} replay failed"
+            + (f": {detail}" if detail else "")
+        )
+    if not raw_path.is_file():
+        raise PerfFailure(f"[{target_id}] replay did not write its report")
+    raw_bytes = raw_path.read_bytes()
+    try:
+        raw_summary = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PerfFailure(
+            f"[{target_id}] replay report is not valid JSON: {exc}"
+        ) from exc
+    if not isinstance(raw_summary, dict):
+        raise PerfFailure(f"[{target_id}] replay report must be an object")
+    corpus_info = raw_summary.get("corpus")
+    selection = (
+        corpus_info.get("selection") if isinstance(corpus_info, dict) else None
+    )
+    full_replay = selection == "all" or (selection is None and limit is None)
+    metrics = metrics_from_replay(
+        raw_summary,
+        rss_kib=sampler.peak_kib,
+        rss_containers=rss_containers,
+        rss_pids=rss_pids,
+        scenario_label=_scenario_label(scenario_name, full=full_replay),
+    )
+    return metrics, raw_summary, sha256_bytes(raw_bytes)
+
+
 def measure_target(
     target_id: str,
     settings: SuiteSettings,
@@ -654,163 +975,39 @@ def measure_target(
 ) -> TargetMeasurement:
     """Start one target, run the BlazeHTTP replay, and stop/clean it up."""
 
-    if target_id not in TARGET_ORDER:
-        raise UsageError(f"unknown target: {target_id}")
-    adapter = get_adapter(target_id)
-    target_port = allocate_port(bind="127.0.0.1")
-    if target_id == "safeline":
-        if context.lan_ip is None:
-            context.lan_ip = local_ipv4()
-        upstream_host = context.lan_ip
-    else:
-        upstream_host = "127.0.0.1"
-    upstream_port = allocate_port(bind=upstream_host)
-    ssl_port = (
-        allocate_port(bind="127.0.0.1")
-        if target_id == "nginx-modsecurity"
-        else None
-    )
-    extra: dict[str, Any] = {}
-    if target_id == "safeline":
-        extra["mgt_port"] = allocate_port(bind="127.0.0.1")
-    if target_id == "baota-aawaf":
-        extra["mysql_port"] = allocate_port(bind="127.0.0.1")
-    options = _target_options(
-        target_id,
-        settings,
-        target_port=target_port,
-        upstream_port=upstream_port,
-        ssl_port=ssl_port,
-        extra=extra,
-    )
-    prepared: dict[str, Any] | None = None
-    upstream: harness.BackgroundProcess | None = None
-    started: dict[str, Any] | None = None
-    cleanup_failed = False
-    try:
-        log(f"[{target_id}] preparing and resolving target")
-        prepared = adapter.prepare(options)
-        resolution = prepared.get("resolution")
-        if not isinstance(resolution, dict):
-            raise PerfFailure(f"[{target_id}] prepare returned no resolution")
-        missing = resolution.get("missing_evidence")
-        if missing:
-            raise PerfFailure(
-                f"[{target_id}] resolution is missing required evidence: "
-                + ", ".join(str(item) for item in missing)
-            )
-        if target_id == "0waf":
-            image_ref = str((resolution.get("image") or {}).get("ref") or "")
-            if not image_ref:
-                raise PerfFailure("0waf resolution has no image reference")
-            pack_path = build_0waf_pack(
-                image_ref,
-                rules_path=settings.rules_path,
-                work_dir=context.work_dir / "pack-0waf",
-            )
-            options.extra["pack_path"] = str(pack_path)
-        if target_id in {"safeline", "baota-aawaf"}:
-            options.extra["site_port"] = target_port
-            options.extra["upstream_url"] = (
-                f"http://{upstream_host}:{upstream_port}"
-            )
-
-        log(
-            f"[{target_id}] starting disposable upstream on "
-            f"{upstream_host}:{upstream_port}"
+    with RunningTarget(target_id, settings, context) as running:
+        metrics, raw_summary, raw_sha256 = _replay_corpus(
+            target_id,
+            corpus_path=settings.corpus_dir,
+            raw_path=context.raw_dir / f"{target_id}.json",
+            settings=settings,
+            context=context,
+            target_port=running.target_port,
+            rss_containers=running.rss_containers,
+            corpus_label="BlazeHTTP",
+            scenario_name="BlazeHTTP",
+            log_label="BlazeHTTP full-corpus",
         )
-        if upstream_host not in {"127.0.0.1", "::1"}:
-            log(
-                f"[{target_id}] SafeLine console rejects loopback upstreams; "
-                f"upstream is bound to {upstream_host}:{upstream_port} for "
-                "this run only. Restrict host-network access with a firewall "
-                "or run the benchmark on an isolated workstation/network."
+        extra_measurements: dict[str, ExtraMeasurement] = {}
+        for extra_name, extra_corpus in settings.extra_corpora:
+            extra_metrics, extra_summary, extra_sha256 = _replay_corpus(
+                target_id,
+                corpus_path=extra_corpus,
+                raw_path=context.raw_dir / f"{target_id}-{extra_name}.json",
+                settings=settings,
+                context=context,
+                target_port=running.target_port,
+                rss_containers=running.rss_containers,
+                corpus_label=f"external test set {extra_name}",
+                scenario_name=extra_name,
+                limit=settings.extra_limit,
             )
-        upstream = start_disposable_upstream(
-            context.upstream_bin,
-            host=upstream_host,
-            port=upstream_port,
-            work_dir=context.work_dir,
-            label=target_id,
-        )
-
-        log(
-            f"[{target_id}] starting target on port {target_port} "
-            f"(management ports: {extra})"
-        )
-        started = adapter.start(options)
-        rss_containers = select_rss_containers(target_id, started)
-        if not rss_containers:
-            raise PerfFailure(f"[{target_id}] start returned no container names")
-        base_url = f"http://127.0.0.1:{target_port}"
-        wait_for_target_smoke(base_url)
-        worker_processes = observe_worker_processes(target_id, started)
-        if worker_processes is None:
-            raise PerfFailure(
-                f"[{target_id}] could not observe worker processes; "
-                "refusing to measure an unverified worker count"
+            extra_measurements[extra_name] = ExtraMeasurement(
+                name=extra_name,
+                metrics=extra_metrics,
+                raw_summary=extra_summary,
+                raw_sha256=extra_sha256,
             )
-        if worker_processes != settings.nginx_workers:
-            raise PerfFailure(
-                f"[{target_id}] observed {worker_processes} worker processes, "
-                f"expected {settings.nginx_workers}"
-            )
-        log(f"[{target_id}] observed {worker_processes} worker processes")
-
-        raw_path = context.raw_dir / f"{target_id}.json"
-        raw_path.parent.mkdir(parents=True, exist_ok=True)
-        sampler = RssSampler(rss_containers)
-        sampler.sample_once()
-        sampler.start()
-        log(
-            f"[{target_id}] running BlazeHTTP full-corpus replay "
-            f"(concurrency={settings.concurrency}, runs={settings.runs}, "
-            f"warmup={settings.warmup}, timeout={settings.timeout})"
-        )
-        replay_cmd = [
-            str(context.replay_bin),
-            "--corpus",
-            str(settings.corpus_dir),
-            "--target",
-            f"127.0.0.1:{target_port}",
-            "--concurrency",
-            str(settings.concurrency),
-            "--runs",
-            str(settings.runs),
-            "--warmup",
-            str(settings.warmup),
-            "--timeout",
-            settings.timeout,
-            "--out",
-            str(raw_path),
-        ]
-        try:
-            replay_result = run_command(replay_cmd, timeout=7200)
-        finally:
-            sampler.stop()
-            sampler.sample_once()
-        if replay_result.returncode != 0:
-            detail = (replay_result.stderr or replay_result.stdout).strip()[-600:]
-            raise PerfFailure(
-                f"[{target_id}] BlazeHTTP replay failed"
-                + (f": {detail}" if detail else "")
-            )
-        if not raw_path.is_file():
-            raise PerfFailure(f"[{target_id}] replay did not write its report")
-        raw_bytes = raw_path.read_bytes()
-        try:
-            raw_summary = json.loads(raw_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise PerfFailure(
-                f"[{target_id}] replay report is not valid JSON: {exc}"
-            ) from exc
-        if not isinstance(raw_summary, dict):
-            raise PerfFailure(f"[{target_id}] replay report must be an object")
-        metrics = metrics_from_replay(
-            raw_summary,
-            rss_kib=sampler.peak_kib,
-            rss_containers=rss_containers,
-        )
         synthetic: dict[str, Any] | None = None
         synthetic_peak_rss_kib: float | None = None
         synthetic_sha256 = ""
@@ -820,22 +1017,22 @@ def measure_target(
             log(f"[{target_id}] running synthetic GET/POST scenarios")
             synthetic_result = run_synthetic_scenarios(
                 context.loadgen_bin,
-                base_url=base_url,
+                base_url=running.base_url,
                 work_dir=context.work_dir / f"synthetic-{target_id}",
-                sampler=RssSampler(rss_containers),
+                sampler=RssSampler(running.rss_containers),
                 concurrency=settings.synthetic_concurrency,
                 warmup=settings.synthetic_warmup,
                 duration=settings.synthetic_duration,
                 timeout=settings.synthetic_timeout,
                 attack_status=403,
-                worker_processes=worker_processes,
+                worker_processes=running.worker_processes,
             )
             synthetic = synthetic_result["scenarios"]
             synthetic_peak_rss_kib = float(synthetic_result["peak_rss_kib"])
             synthetic_raw_record = {
                 "target": target_id,
                 "site_target": TARGET_TO_SITE[target_id],
-                "worker_processes": worker_processes,
+                "worker_processes": running.worker_processes,
                 "peak_rss_kib": synthetic_peak_rss_kib,
                 "scenarios": synthetic,
             }
@@ -848,31 +1045,17 @@ def measure_target(
         log(f"[{target_id}] measurement complete")
         return TargetMeasurement(
             target_id=target_id,
-            resolution=resolution,
+            resolution=running.resolution,
             metrics=metrics,
             raw_summary=raw_summary,
-            raw_sha256=sha256_bytes(raw_bytes),
-            rss_containers=rss_containers,
-            worker_processes=worker_processes,
+            raw_sha256=raw_sha256,
+            rss_containers=running.rss_containers,
+            worker_processes=running.worker_processes,
             synthetic=synthetic,
             synthetic_peak_rss_kib=synthetic_peak_rss_kib,
             synthetic_sha256=synthetic_sha256,
+            extra_measurements=extra_measurements,
         )
-    finally:
-        if prepared is not None:
-            try:
-                adapter.cleanup(options)
-            except Exception as exc:  # noqa: BLE001 - cleanup best effort
-                cleanup_failed = True
-                log(f"[{target_id}] cleanup warning: {exc}")
-        if upstream is not None:
-            try:
-                upstream.stop()
-            except Exception as exc:  # noqa: BLE001 - cleanup best effort
-                cleanup_failed = True
-                log(f"[{target_id}] upstream stop warning: {exc}")
-        if cleanup_failed and sys.exc_info()[0] is None:
-            raise PerfFailure(f"[{target_id}] cleanup did not complete cleanly")
 
 
 def _corpus_metadata(
@@ -905,6 +1088,80 @@ def _corpus_metadata(
         raise PerfFailure(f"invalid BlazeHTTP corpus or exclusions: {exc}") from exc
 
 
+def _normalize_extra_corpora(
+    items: tuple[tuple[str, Path], ...],
+) -> tuple[tuple[str, Path], ...]:
+    normalized: list[tuple[str, Path]] = []
+    seen_names: set[str] = set()
+    seen_paths: set[Path] = set()
+    for raw_name, raw_path in items:
+        name = str(raw_name).strip()
+        if not _EXTRA_CORPUS_NAME_RE.fullmatch(name):
+            raise UsageError(
+                "extra corpus name must use lowercase letters, digits, dot, "
+                f"underscore, or hyphen: {raw_name!r}"
+            )
+        if name in seen_names:
+            raise UsageError(f"duplicate extra corpus name: {name}")
+        if name in _RESERVED_EXTRA_CORPUS_NAMES:
+            raise UsageError(f"extra corpus name is reserved: {name}")
+        path = Path(raw_path).expanduser().resolve()
+        if not path.is_file():
+            raise UsageError(f"extra corpus pack not found: {path}")
+        try:
+            header = read_corpus_pack_header(path)
+        except CorpusPackError as exc:
+            raise UsageError(f"invalid extra corpus pack {path}: {exc}") from exc
+        if str(header.get("id")) != name:
+            raise UsageError(
+                f"extra corpus name {name!r} does not match pack id "
+                f"{header.get('id')!r}"
+            )
+        if "blazehttp" in str(header.get("name") or "").lower():
+            raise UsageError(
+                "extra corpus must not duplicate the primary BlazeHTTP dataset"
+            )
+        if path in seen_paths:
+            raise UsageError(f"duplicate extra corpus path: {path}")
+        seen_names.add(name)
+        seen_paths.add(path)
+        normalized.append((name, path))
+    return tuple(normalized)
+
+
+def parse_extra_corpus_specs(values: list[str]) -> tuple[tuple[str, Path], ...]:
+    items: list[tuple[str, Path]] = []
+    for raw in values:
+        if "=" not in raw:
+            raise UsageError(
+                f"--extra-corpus must be NAME=PATH, got {raw!r}"
+            )
+        name, path_text = raw.split("=", 1)
+        if not path_text.strip():
+            raise UsageError(
+                f"--extra-corpus must be NAME=PATH, got {raw!r}"
+            )
+        items.append((name, Path(path_text)))
+    return _normalize_extra_corpora(tuple(items))
+
+
+def _replay_exclusion_ids(raw_summary: Mapping[str, Any]) -> tuple[str, ...]:
+    corpus_info = raw_summary.get("corpus")
+    effective = (
+        corpus_info.get("effective_exclusions")
+        if isinstance(corpus_info, dict)
+        else None
+    )
+    exclusions = effective.get("exclusions") if isinstance(effective, dict) else None
+    return tuple(
+        sorted(
+            str(item.get("id"))
+            for item in (exclusions or [])
+            if isinstance(item, dict) and item.get("id")
+        )
+    )
+
+
 def _sanitized_command(settings: SuiteSettings) -> list[str]:
     command = [
         "python3",
@@ -933,6 +1190,8 @@ def _sanitized_command(settings: SuiteSettings) -> list[str]:
                 settings.synthetic_timeout,
             ]
         )
+    if settings.extra_limit is not None:
+        command.extend(["--extra-limit", str(settings.extra_limit)])
     return command
 
 
@@ -952,25 +1211,7 @@ def build_summary_input(
     provenance_raw: list[dict[str, Any]] = []
     for target_id in TARGET_ORDER:
         measurement = measurements[target_id]
-        corpus_info = measurement.raw_summary.get("corpus")
-        effective = (
-            corpus_info.get("effective_exclusions")
-            if isinstance(corpus_info, dict)
-            else None
-        )
-        exclusions = (
-            effective.get("exclusions")
-            if isinstance(effective, dict)
-            else None
-        )
-        ids = tuple(
-            sorted(
-                str(item.get("id"))
-                for item in (exclusions or [])
-                if isinstance(item, dict) and item.get("id")
-            )
-        )
-        exclusion_sets.add(ids)
+        exclusion_sets.add(_replay_exclusion_ids(measurement.raw_summary))
         raw_name = f"raw-results/{target_id}.json"
         raw_result_hashes.append(
             {"path": raw_name, "sha256": measurement.raw_sha256}
@@ -983,6 +1224,24 @@ def build_summary_input(
                 "sha256": measurement.raw_sha256,
             }
         )
+        for extra_name, _ in settings.extra_corpora:
+            extra = measurement.extra_measurements.get(extra_name)
+            if extra is None:
+                raise PerfFailure(
+                    f"[{target_id}] external test set {extra_name} results are missing"
+                )
+            extra_raw_name = f"raw-results/{target_id}-{extra_name}.json"
+            raw_result_hashes.append(
+                {"path": extra_raw_name, "sha256": extra.raw_sha256}
+            )
+            provenance_raw.append(
+                {
+                    "kind": "raw_result",
+                    "name": f"{target_id} {extra_name} replay summary",
+                    "reference": extra_raw_name,
+                    "sha256": extra.raw_sha256,
+                }
+            )
         if settings.synthetic:
             if measurement.synthetic is None or not measurement.synthetic_sha256:
                 raise PerfFailure(
@@ -1008,6 +1267,75 @@ def build_summary_input(
     effective_ids = list(next(iter(exclusion_sets)))
     dataset = _corpus_metadata(settings, effective_ids)
     dataset_sha = str(dataset["sha256"])
+    datasets_payload: list[dict[str, Any]] = [dataset]
+    dataset_hash_entries: list[dict[str, str]] = [
+        {"name": str(dataset.get("name") or "BlazeHTTP"), "sha256": dataset_sha}
+    ]
+    extra_dataset_inputs: list[dict[str, Any]] = []
+    extra_dataset_provenance: list[dict[str, Any]] = []
+    for extra_name, extra_path in settings.extra_corpora:
+        extra_exclusion_sets = {
+            _replay_exclusion_ids(
+                measurements[target_id].extra_measurements[extra_name].raw_summary
+            )
+            for target_id in TARGET_ORDER
+        }
+        if len(extra_exclusion_sets) != 1:
+            raise PerfFailure(
+                f"targets reported different effective exclusion sets for "
+                f"external test set {extra_name}"
+            )
+        try:
+            extra_dataset = inspect_external_corpus(
+                extra_path,
+                effective_exclusions=list(next(iter(extra_exclusion_sets))),
+            )
+        except (ValueError, CorpusPackError) as exc:
+            raise PerfFailure(
+                f"invalid external test set {extra_name}: {exc}"
+            ) from exc
+        extra_dataset["results"] = {
+            target_id: measurements[target_id]
+            .extra_measurements[extra_name]
+            .metrics
+            for target_id in TARGET_ORDER
+        }
+        if settings.extra_limit is not None:
+            extra_dataset["sampling"] = {"limit": settings.extra_limit}
+            extra_dataset["selected"] = {
+                target_id: measurements[target_id]
+                .extra_measurements[extra_name]
+                .raw_summary.get("corpus", {})
+                .get("selected")
+                for target_id in TARGET_ORDER
+            }
+        datasets_payload.append(extra_dataset)
+        extra_sha = str(extra_dataset["sha256"])
+        dataset_hash_entries.append(
+            {"name": str(extra_dataset["name"]), "sha256": extra_sha}
+        )
+        extra_dataset_inputs.append(
+            {
+                "kind": "dataset",
+                "name": str(extra_dataset["name"]),
+                "source": str(extra_dataset["source"]),
+                "reference": str(extra_dataset.get("pack_file") or extra_path.name),
+                "sha256": extra_sha,
+            }
+        )
+        extra_dataset_provenance.append(
+            {
+                "name": extra_name,
+                "id": extra_dataset.get("id"),
+                "version": extra_dataset.get("version"),
+                "samples": extra_dataset.get("samples"),
+                "black": extra_dataset.get("black"),
+                "white": extra_dataset.get("white"),
+                "sha256": extra_sha,
+                "pack_file": extra_dataset.get("pack_file"),
+                "projection": extra_dataset.get("projection"),
+            }
+        )
 
     targets_payload = [
         measurements[target_id].resolution for target_id in TARGET_ORDER
@@ -1107,6 +1435,7 @@ def build_summary_input(
                 "source": BLAZEHTTP_SOURCE,
                 "sha256": dataset_sha,
             },
+            *extra_dataset_inputs,
             {
                 "kind": "rules",
                 "name": "external rules catalog",
@@ -1188,11 +1517,12 @@ def build_summary_input(
                 target_id: measurements[target_id].rss_containers
                 for target_id in TARGET_ORDER
             },
+            "extra_datasets": extra_dataset_provenance,
         },
     }
     hashes = {
         "ruleset": rules_sha.lower(),
-        "datasets": [{"name": str(dataset.get("name") or "BlazeHTTP"), "sha256": dataset_sha}],
+        "datasets": dataset_hash_entries,
         "raw_results": raw_result_hashes,
     }
     return {
@@ -1204,7 +1534,7 @@ def build_summary_input(
         "environment": environment,
         "targets": targets_payload,
         "ruleset": ruleset,
-        "datasets": [dataset],
+        "datasets": datasets_payload,
         "metrics": metrics,
         **({"synthetic": synthetic_payload} if synthetic_payload is not None else {}),
         "provenance": provenance,
@@ -1232,6 +1562,8 @@ def _normalize_settings(settings: SuiteSettings) -> SuiteSettings:
         raise UsageError("--warmup must be non-negative")
     if settings.nginx_workers <= 0:
         raise UsageError("--nginx-workers must be positive")
+    if settings.extra_limit is not None and settings.extra_limit <= 0:
+        raise UsageError("--extra-limit must be positive")
     if settings.synthetic_concurrency <= 0:
         raise UsageError("--synthetic-concurrency must be positive")
     timeout_seconds = harness.parse_duration_seconds(settings.timeout)
@@ -1281,12 +1613,21 @@ def _normalize_settings(settings: SuiteSettings) -> SuiteSettings:
             else None
         ),
         use_cache=settings.use_cache,
+        extra_corpora=_normalize_extra_corpora(settings.extra_corpora),
+        extra_limit=settings.extra_limit,
         env=dict(settings.env),
     )
 
 
 def run_suite(settings: SuiteSettings) -> dict[str, Any]:
     settings = _normalize_settings(settings)
+    for extra_name, extra_path in settings.extra_corpora:
+        try:
+            verify_corpus_pack(extra_path, full=True)
+        except CorpusPackError as exc:
+            raise PerfFailure(
+                f"external test set {extra_name} failed integrity verification: {exc}"
+            ) from exc
     run_id = settings.run_id or "four-target-run"
     date = datetime.now(timezone.utc).date().isoformat()
     with tempfile.TemporaryDirectory(prefix="waf-bench-suite-") as tmp_name:
@@ -1411,12 +1752,34 @@ full BlazeHTTP corpus, runs the synthetic GET/4K/64K/1M body scenarios, samples
 Docker memory usage, and cleans every target up. Use --raw-dir DIR to retain
 raw JSON results (outside the repo or under .data/). No corpus, rules, images,
 or raw results are committed by this script.
+
+Repeatable --extra-corpus NAME=PATH adds waf-bench .wbcorpus test sets. Their
+per-target metrics are recorded as datasets[].results while top-level metrics
+remain the BlazeHTTP primary metrics required for complete site reports.
 """,
     )
     parser.add_argument(
         "--corpus",
         default=os.environ.get("WAF_CORPUS_DIR", ""),
         help="BlazeHTTP corpus directory (default: WAF_CORPUS_DIR or repo .data/blazehttp/testcases)",
+    )
+    parser.add_argument(
+        "--extra-corpus",
+        action="append",
+        default=[],
+        metavar="NAME=PATH",
+        help=(
+            "repeatable supplementary .wbcorpus test set (for example "
+            "wcp=.data/corpora/wcp.wbcorpus)"
+        ),
+    )
+    parser.add_argument(
+        "--extra-limit",
+        default="",
+        help=(
+            "optional deterministic proportional sample limit per extra "
+            "corpus per target (smoke/local runs)"
+        ),
     )
     parser.add_argument(
         "--rules",
@@ -1577,6 +1940,7 @@ def settings_from_args(args: Any) -> SuiteSettings:
             env[env_name] = value
     if getattr(args, "safeline_trust_compose", False):
         env["WAF_BENCH_SAFELINE_TRUST_COMPOSE"] = "1"
+    extra_limit_raw = getattr(args, "extra_limit", "").strip()
     corpus_raw = args.corpus.strip() or str(
         REPO_ROOT / ".data" / "blazehttp" / "testcases"
     )
@@ -1626,6 +1990,14 @@ def settings_from_args(args: Any) -> SuiteSettings:
         origin=args.origin.strip() or DEFAULT_ORIGIN,
         raw_dir=Path(args.raw_dir) if args.raw_dir.strip() else None,
         use_cache=bool(args.use_cache),
+        extra_corpora=parse_extra_corpus_specs(
+            list(getattr(args, "extra_corpus", []) or [])
+        ),
+        extra_limit=(
+            _parse_positive(extra_limit_raw, "--extra-limit")
+            if extra_limit_raw
+            else None
+        ),
         env=env,
     )
 

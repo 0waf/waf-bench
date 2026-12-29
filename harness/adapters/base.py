@@ -648,6 +648,8 @@ class BaseAdapter(ABC):
                     [
                         "run",
                         "--rm",
+                        "--network",
+                        "none",
                         "--user",
                         "0:0",
                         "--entrypoint",
