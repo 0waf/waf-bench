@@ -227,6 +227,44 @@ supplementary `.wbcorpus` test sets; their per-target metrics are recorded in
 BlazeHTTP-primary. Add `--extra-limit N` for a deterministic proportional
 local smoke run. See [docs/running.md](docs/running.md) for all overrides.
 
+## Unified six-target matrix
+
+`scripts/bench-matrix.py` runs the full comparison matrix with one consistent
+workflow, CPU partition, worker count, and report bundle:
+
+- **Targets**: `0waf`, `secvec`, `safeline`, `baota-aawaf`,
+  `nginx-modsecurity`, and `nginx`.
+- **Workloads**: BlazeHTTP v0.3.0, WCP, SecVec wild payload (a `waf-bench`
+  projection, not SecVec's native detector benchmark), GoTestWAF, and the
+  synthetic GET/POST scenarios.
+- **Defaults**: strict 12-physical-core pinning for targets with complementary
+  SMT/remaining CPUs for replay and upstream, 8 workers/lanes, concurrency 64
+  for BlazeHTTP and synthetic replay, and concurrency 8 for external test
+  sets.
+
+```sh
+python3 scripts/bench-matrix.py \
+  --targets all --datasets all \
+  --rules /path/to/rules.json \
+  --0waf-image 0waf/0waf:latest \
+  --safeline-compose-path .data/cache/safeline/compose.yaml \
+  --safeline-compose-sha256 <64-hex-sha256> \
+  --output-dir .data/matrix-runs/<run-id>
+```
+
+The matrix bundle uses `kind: "waf-bench-matrix-report"` and contains
+`summary.json`, `report.md`, and `manifest.json`. A complete, unsampled run
+covers all six targets and all five workloads and marks `site_importable:
+true`; `--limit` runs are explicitly partial and cannot be imported.
+
+Non-0waf targets are result-cached under `.data/matrix-cache` and reused when
+their target version/digest, dataset version/hash, concurrencies/runs/timeouts,
+tool binary hashes, target environment, host environment, and CPU partition
+all match exactly. Reused results keep their source run metadata, raw-file
+SHA-256 checks, and pinning evidence, and are marked `reused: true` in the
+report. `0waf` is always rerun; pass `--no-reuse-cache` to force every target
+to rerun.
+
 ## Supplementary SecVec HTTP target
 
 `scripts/bench-test-sets.py` can also run **SecVec** (`yaklang/secvec`
@@ -259,9 +297,9 @@ starts a real TCP HTTP/1.1 reverse proxy:
   by default) return HTTP 413 before scanning; SecVec RSS is sampled from
   `/proc/<pid>/status` (`VmRSS`).
 
-SecVec is supplementary and is not part of the complete four-target
-BlazeHTTP gate or `0waf-site` import. No SecVec source, model data, corpus,
-or binary is committed.
+SecVec is a first-class target in the unified six-target matrix while remaining
+outside the legacy four-target BlazeHTTP-only report gate. No SecVec source,
+model data, corpus, or binary is committed.
 
 ```sh
 python3 scripts/bench-test-sets.py \
