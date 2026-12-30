@@ -55,6 +55,13 @@ For a fair comparison, `scripts/bench-test-sets.py` defaults to 8 client
 keep-alive connections (`--concurrency 8`) and 8 target workers
 (`--nginx-workers 8`). Nginx-based targets run 8 verified
 `worker_processes`; SecVec runs 8 `HTTPWorker` lanes and sets `GOMAXPROCS=8`.
+Targets are also strictly pinned to 12 physical cores by default, while the
+replay client and disposable upstream use complementary logical CPUs. The
+replay client runs under `taskset`, and the runner verifies container cgroup
+cpusets and all target/upstream thread affinities before and after every
+corpus. Use `--pin-cores N` to choose a different physical-core count or
+`--no-pin-cores` to disable strict pinning; on hosts with SMT, assigning all
+physical cores to targets leaves the client on the sibling logical CPUs.
 Every target in a run uses the same corpus selection, upstream, timeout,
 replay tool, and conservative HTTP 403 classification; the values and
 semantics are written to `provenance.scenario`.

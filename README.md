@@ -245,6 +245,12 @@ starts a real TCP HTTP/1.1 reverse proxy:
   default. For Nginx-based targets that is 8 verified `worker_processes`; for
   SecVec it is 8 `HTTPWorker` lanes with `GOMAXPROCS=8`, recorded in report
   provenance;
+- targets are strictly pinned to 12 physical cores by default, with the
+  replay client and disposable upstream pinned to complementary logical CPUs;
+  replay runs under taskset and target/upstream affinity is verified before
+  and after every corpus and recorded in report provenance. Use
+  `--pin-cores N` to change the physical-core count or `--no-pin-cores` to
+  disable pinning;
 - the proxy mirrors the Nginx benchmark header limits: 64 KiB request line,
   64 KiB per header line, and 256 KiB total headers (a request line over
   64 KiB returns HTTP 414; invalid percent escapes in the URI path return

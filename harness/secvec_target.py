@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from . import TOOLS_DIR, log, runtime as harness
 from .adapters.base import sha256_file, utc_now
+from .cpu_pinning import affinity_command, verify_pid_affinity, wait_for_pid_affinity
 from .errors import PerfFailure, UsageError
 from .net import allocate_ports
 
@@ -434,6 +435,8 @@ class RunningSecVecTarget:
         workers: int,
         block_mode: str,
         max_request_bytes: int,
+        target_cpus: tuple[int, ...] = (),
+        client_cpus: tuple[int, ...] = (),
         target_port: int | None = None,
         upstream_port: int | None = None,
         ready_timeout: float = 120.0,
@@ -449,6 +452,8 @@ class RunningSecVecTarget:
         self.workers = workers
         self.block_mode = block_mode
         self.max_request_bytes = max_request_bytes
+        self.target_cpus = tuple(target_cpus)
+        self.client_cpus = tuple(client_cpus)
         self.ready_timeout = ready_timeout
         if target_port is None or upstream_port is None:
             allocated_target, allocated_upstream = _allocate_loopback_ports()
@@ -468,52 +473,77 @@ class RunningSecVecTarget:
         self.worker_kind = "go_http_worker_lanes"
         self.base_url = f"http://127.0.0.1:{self.target_port}"
         self.observed_metadata: dict[str, Any] = {}
+        self.pin_evidence: dict[str, Any] = {}
 
     def __enter__(self) -> "RunningSecVecTarget":
         self.work_dir.mkdir(parents=True, exist_ok=True)
         if self.ready_path.exists():
             self.ready_path.unlink(missing_ok=True)
+        upstream_command = [
+            str(self.upstream_bin),
+            "-listen",
+            f"127.0.0.1:{self.upstream_port}",
+            "-idle-timeout",
+            "5m",
+        ]
+        if self.client_cpus:
+            upstream_command = affinity_command(
+                upstream_command, self.client_cpus
+            )
         self.upstream = harness.BackgroundProcess(
-            [
-                str(self.upstream_bin),
-                "-listen",
-                f"127.0.0.1:{self.upstream_port}",
-                "-idle-timeout",
-                "5m",
-            ],
+            upstream_command,
             stdout_path=self.work_dir / "upstream-secvec.out",
             stderr_path=self.work_dir / "upstream-secvec.err",
         ).start()
         try:
+            if self.client_cpus:
+                self.pin_evidence["upstream"] = wait_for_pid_affinity(
+                    self.upstream.pid,
+                    self.client_cpus,
+                    label="secvec upstream",
+                    require_exact=True,
+                )
             harness.wait_for_http(
                 f"http://127.0.0.1:{self.upstream_port}/",
                 timeout=20.0,
                 alive=self.upstream.is_running,
                 name=f"disposable upstream on 127.0.0.1:{self.upstream_port}",
             )
+            server_command = [
+                str(self.build.binary),
+                "-listen",
+                f"127.0.0.1:{self.target_port}",
+                "-upstream",
+                f"127.0.0.1:{self.upstream_port}",
+                "-workers",
+                str(self.workers),
+                "-block-mode",
+                self.block_mode,
+                "-max-request-bytes",
+                str(self.max_request_bytes),
+                "-idle-timeout",
+                "5m",
+                "-upstream-timeout",
+                "30s",
+                "-ready-file",
+                str(self.ready_path),
+            ]
+            if self.target_cpus:
+                server_command = affinity_command(
+                    server_command, self.target_cpus
+                )
             self.process = harness.BackgroundProcess(
-                [
-                    str(self.build.binary),
-                    "-listen",
-                    f"127.0.0.1:{self.target_port}",
-                    "-upstream",
-                    f"127.0.0.1:{self.upstream_port}",
-                    "-workers",
-                    str(self.workers),
-                    "-block-mode",
-                    self.block_mode,
-                    "-max-request-bytes",
-                    str(self.max_request_bytes),
-                    "-idle-timeout",
-                    "5m",
-                    "-upstream-timeout",
-                    "30s",
-                    "-ready-file",
-                    str(self.ready_path),
-                ],
+                server_command,
                 stdout_path=self.work_dir / "secvec-server.out",
                 stderr_path=self.work_dir / "secvec-server.err",
             ).start()
+            if self.target_cpus:
+                self.pin_evidence["target"] = wait_for_pid_affinity(
+                    self.process.pid,
+                    self.target_cpus,
+                    label="secvec target",
+                    require_exact=True,
+                )
             ready = self._wait_ready()
             verify_secvec_metadata(
                 ready,
@@ -532,6 +562,23 @@ class RunningSecVecTarget:
             self.resolution["worker"]["gomaxprocs"] = ready["gomaxprocs"]
             self.resolution["worker"]["model_sha256"] = ready["model_sha256"]
             self.resolution["worker"]["observed"] = True
+            if self.target_cpus:
+                self.pin_evidence["target"] = verify_pid_affinity(
+                    self.process.pid,
+                    self.target_cpus,
+                    label="secvec target",
+                    require_exact=True,
+                )
+                self.resolution["worker"]["target_cpus"] = list(
+                    self.target_cpus
+                )
+            if self.client_cpus:
+                self.pin_evidence["upstream"] = verify_pid_affinity(
+                    self.upstream.pid,
+                    self.client_cpus,
+                    label="secvec upstream",
+                    require_exact=True,
+                )
             from .suite import wait_for_target_smoke
 
             wait_for_target_smoke(self.base_url, timeout=min(self.ready_timeout, 60.0))
@@ -539,6 +586,26 @@ class RunningSecVecTarget:
         except BaseException:
             self._cleanup(raise_on_failure=False)
             raise
+
+    def verify_cpu_pinning(self) -> dict[str, Any] | None:
+        if not self.target_cpus and not self.client_cpus:
+            return None
+        evidence: dict[str, Any] = {}
+        if self.process is not None and self.target_cpus:
+            evidence["target"] = verify_pid_affinity(
+                self.process.pid,
+                self.target_cpus,
+                label="secvec target",
+                require_exact=True,
+            )
+        if self.upstream is not None and self.client_cpus:
+            evidence["upstream"] = verify_pid_affinity(
+                self.upstream.pid,
+                self.client_cpus,
+                label="secvec upstream",
+                require_exact=True,
+            )
+        return evidence
 
     def _wait_ready(self) -> dict[str, Any]:
         deadline = time.monotonic() + self.ready_timeout

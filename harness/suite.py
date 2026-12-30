@@ -32,6 +32,14 @@ from .corpus_pack import (
     read_corpus_pack_header,
     verify_corpus_pack,
 )
+from .cpu_pinning import (
+    affinity_command,
+    format_cpu_list,
+    pin_target_containers,
+    run_affinity_command,
+    verify_containers_affinity,
+    wait_for_pid_affinity,
+)
 from .errors import PerfFailure, PerfSkip, UsageError
 from .net import allocate_ports as net_allocate_ports
 from .proc import run_command
@@ -109,6 +117,8 @@ class SuiteSettings:
     use_cache: bool = False
     extra_corpora: tuple[tuple[str, Path], ...] = ()
     extra_limit: int | None = None
+    target_cpus: tuple[int, ...] = ()
+    client_cpus: tuple[int, ...] = ()
     env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
 
 
@@ -671,21 +681,32 @@ def start_disposable_upstream(
     port: int,
     work_dir: Path,
     label: str,
+    cpus: tuple[int, ...] = (),
 ) -> harness.BackgroundProcess:
     stdout_path = work_dir / f"upstream-{label}.out"
     stderr_path = work_dir / f"upstream-{label}.err"
+    command = [
+        str(binary),
+        "-listen",
+        f"{host}:{port}",
+        "-idle-timeout",
+        "5m",
+    ]
+    if cpus:
+        command = affinity_command(command, cpus)
     process = harness.BackgroundProcess(
-        [
-            str(binary),
-            "-listen",
-            f"{host}:{port}",
-            "-idle-timeout",
-            "5m",
-        ],
+        command,
         stdout_path=stdout_path,
         stderr_path=stderr_path,
     ).start()
     try:
+        if cpus:
+            wait_for_pid_affinity(
+                process.pid,
+                cpus,
+                label=f"disposable upstream on {host}:{port}",
+                require_exact=True,
+            )
         harness.wait_for_http(
             f"http://{host}:{port}/",
             timeout=20.0,
@@ -751,6 +772,9 @@ class RunningTarget:
         self.rss_containers: list[str] = []
         self.worker_processes: int | None = None
         self.base_url = ""
+        self.started: dict[str, Any] = {}
+        self.pinned_containers: list[str] = []
+        self.pin_evidence: dict[str, Any] = {}
 
     def __enter__(self) -> "RunningTarget":
         self.adapter = get_adapter(self.target_id)
@@ -826,6 +850,7 @@ class RunningTarget:
                 port=self.upstream_port,
                 work_dir=self.context.work_dir,
                 label=self.target_id,
+                cpus=self.settings.client_cpus,
             )
 
             log(
@@ -833,6 +858,22 @@ class RunningTarget:
                 f"(management ports: {extra})"
             )
             started = self.adapter.start(self.options)
+            self.started = started
+            if self.settings.target_cpus:
+                pin_evidence = pin_target_containers(
+                    self.target_id,
+                    started,
+                    self.settings.target_cpus,
+                )
+                self.pinned_containers = list(
+                    pin_evidence.get("container_names") or []
+                )
+                self.pin_evidence = pin_evidence
+                log(
+                    f"[{self.target_id}] pinned target CPUs to "
+                    f"{format_cpu_list(self.settings.target_cpus)} and verified "
+                    f"{len(self.pinned_containers)} containers"
+                )
             self.rss_containers = select_rss_containers(self.target_id, started)
             if not self.rss_containers:
                 raise PerfFailure(
@@ -858,6 +899,37 @@ class RunningTarget:
         except BaseException:
             self._cleanup(raise_on_failure=False)
             raise
+
+    def verify_cpu_pinning(self) -> dict[str, Any] | None:
+        if not self.settings.target_cpus and not self.settings.client_cpus:
+            return None
+        evidence: dict[str, Any] = {}
+        if self.settings.target_cpus:
+            containers = self.pinned_containers or [
+                str(name)
+                for name in (self.pin_evidence.get("container_names") or [])
+                if str(name).strip()
+            ]
+            if not containers:
+                raise PerfFailure(
+                    f"[{self.target_id}] no pinned containers were recorded"
+                )
+            evidence["target"] = verify_containers_affinity(
+                containers,
+                self.settings.target_cpus,
+            )
+        if self.settings.client_cpus:
+            if self.upstream is None:
+                raise PerfFailure(
+                    f"[{self.target_id}] upstream is unavailable for CPU verification"
+                )
+            evidence["upstream"] = wait_for_pid_affinity(
+                self.upstream.pid,
+                self.settings.client_cpus,
+                label=f"[{self.target_id}] upstream",
+                require_exact=True,
+            )
+        return evidence
 
     def _cleanup(self, *, raise_on_failure: bool) -> None:
         cleanup_failed = False
@@ -932,7 +1004,14 @@ def _replay_corpus(
     if limit is not None:
         replay_cmd.extend(["--limit", str(limit)])
     try:
-        replay_result = run_command(replay_cmd, timeout=7200)
+        if settings.client_cpus:
+            replay_result = run_affinity_command(
+                replay_cmd,
+                settings.client_cpus,
+                timeout=7200,
+            )
+        else:
+            replay_result = run_command(replay_cmd, timeout=7200)
     finally:
         sampler.stop()
         sampler.sample_once()

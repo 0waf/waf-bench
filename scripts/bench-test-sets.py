@@ -14,6 +14,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from harness.errors import PerfFailure, PerfSkip, UsageError  # noqa: E402
+from harness.cpu_pinning import DEFAULT_PIN_CORES  # noqa: E402
 from harness.secvec_target import (  # noqa: E402
     DEFAULT_SECVEC_BLOCK_MODE,
     DEFAULT_SECVEC_MAX_REQUEST_BYTES,
@@ -138,6 +139,11 @@ target, --targets all for all five targets, and --limit N for a fast
 deterministic proportional sample. Use --dataset all to include the optional
 SecVec wild payload pack, or --corpus NAME=PATH for custom packs.
 
+By default targets are pinned to 12 physical cores and the replay client plus
+disposable upstream are pinned to complementary logical CPUs. Use --pin-cores
+to choose a different physical-core count, or --no-pin-cores to disable strict
+CPU pinning.
+
 Target override environment variables match scripts/bench-four-targets.py:
   WAF_BENCH_0WAF_IMAGE, WAF_BENCH_RULES, WAF_BENCH_RULES_SOURCE,
   WAF_BENCH_SAFELINE_COMPOSE_URL/PATH, WAF_BENCH_SAFELINE_IMAGE_TAG,
@@ -204,6 +210,22 @@ Target override environment variables match scripts/bench-four-targets.py:
             f"GOMAXPROCS for SecVec (default: {DEFAULT_NGINX_WORKERS})"
         ),
     )
+    pin_group = parser.add_mutually_exclusive_group()
+    pin_group.add_argument(
+        "--pin-cores",
+        default=str(DEFAULT_PIN_CORES),
+        help=(
+            "strictly pin targets to N physical cores and replay/upstream to "
+            f"complementary CPUs (default: {DEFAULT_PIN_CORES})"
+        ),
+    )
+    pin_group.add_argument(
+        "--no-pin-cores",
+        dest="pin_cores",
+        action="store_const",
+        const=None,
+        help="disable strict CPU pinning",
+    )
     parser.add_argument(
         "--secvec-block-mode",
         choices=SECVEC_BLOCK_MODES,
@@ -262,6 +284,11 @@ def settings_from_args(args: Any) -> TestSetRunSettings:
         if args.limit.strip()
         else None
     )
+    pin_cores = (
+        _positive_int(str(args.pin_cores).strip(), "--pin-cores")
+        if args.pin_cores is not None
+        else None
+    )
     return TestSetRunSettings(
         corpora=_parse_corpora(list(args.dataset), list(args.corpus)),
         targets=_parse_targets(args.targets),
@@ -284,6 +311,7 @@ def settings_from_args(args: Any) -> TestSetRunSettings:
         origin=args.origin.strip() or "self-hosted-workstation",
         replace=bool(args.replace),
         use_cache=bool(args.use_cache),
+        pin_cores=pin_cores,
         env=env,
     )
 

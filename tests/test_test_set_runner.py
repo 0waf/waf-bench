@@ -15,6 +15,7 @@ from unittest import mock
 from harness import test_set_runner as runner
 from harness.adapters import TARGET_ORDER
 from harness.corpus_pack import CorpusPackWriter, read_corpus_pack_header
+from harness.cpu_pinning import CpuPartition
 from harness.errors import PerfFailure, UsageError
 from harness.secvec_target import SECVEC_REVISION, SECVEC_VERSION, SecVecBuild
 from harness.test_set_runner import (
@@ -178,8 +179,20 @@ class RunnerSettingsTests(unittest.TestCase):
         self.assertIn("--dataset", result.stdout)
         self.assertIn("--targets", result.stdout)
         self.assertIn("--limit", result.stdout)
+        self.assertIn("--pin-cores", result.stdout)
+        self.assertIn("--no-pin-cores", result.stdout)
         self.assertIn("--secvec-block-mode", result.stdout)
         self.assertIn("--secvec-max-request-bytes", result.stdout)
+
+    def test_cli_default_pin_cores_is_twelve(self) -> None:
+        module = load_script("bench-test-sets.py")
+        parser = module.build_parser()
+        self.assertEqual(parser.parse_args([]).pin_cores, "12")
+        self.assertEqual(
+            parser.parse_args(["--pin-cores", "8"]).pin_cores,
+            "8",
+        )
+        self.assertIsNone(parser.parse_args(["--no-pin-cores"]).pin_cores)
 
     def test_cli_parse_corpora_supports_all(self) -> None:
         module = load_script("bench-test-sets.py")
@@ -275,6 +288,35 @@ class RunnerSettingsTests(unittest.TestCase):
             command[command.index("--secvec-max-request-bytes") + 1],
             str(2 << 20),
         )
+        self.assertIn("--no-pin-cores", command)
+
+    def test_normalize_cpu_pinning_and_command(self) -> None:
+        partition = CpuPartition(
+            requested_cores=12,
+            target_cpus=(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22),
+            client_cpus=(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23),
+            target_physical_cores=12,
+            client_physical_cores=12,
+            shared_physical_cores=True,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pack = make_pack(root / "wcp.wbcorpus")
+            with mock.patch.object(
+                runner, "plan_cpu_partition", return_value=partition
+            ):
+                normalized = normalize_settings(
+                    TestSetRunSettings(
+                        corpora=(("wcp", pack),),
+                        targets=("secvec",),
+                        output_dir=root / "out",
+                        run_id="pin-test",
+                        pin_cores=12,
+                    )
+                )
+        self.assertEqual(normalized.cpu_partition, partition)
+        command = runner._sanitized_command(normalized)
+        self.assertEqual(command[command.index("--pin-cores") + 1], "12")
 
     def test_run_rejects_corrupt_pack_before_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -298,6 +340,164 @@ class RunnerSettingsTests(unittest.TestCase):
 
 
 class RunnerExecutionTests(unittest.TestCase):
+    def test_run_test_sets_verifies_strict_cpu_pinning(self) -> None:
+        partition = CpuPartition(
+            requested_cores=12,
+            target_cpus=(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22),
+            client_cpus=(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23),
+            target_physical_cores=12,
+            client_physical_cores=12,
+            shared_physical_cores=True,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pack = make_pack(root / "wcp.wbcorpus")
+            rules = root / "rules.json"
+            rules.write_text("{}", encoding="utf-8")
+            output = root / "out"
+            pin_checks: list[str] = []
+            observed_settings: list[dict[str, object]] = []
+
+            def fake_build(tmp_dir, package, name, **kwargs):
+                path = Path(tmp_dir) / name
+                path.write_bytes(b"binary-" + name.encode("ascii"))
+                return path
+
+            class FakeRunningTarget:
+                def __init__(self, target_id, settings, context):
+                    self.target_id = target_id
+                    self.target_port = 18080
+                    self.rss_containers = ["waf-test"]
+                    self.worker_processes = 8
+                    self.resolution = {
+                        "name": target_id,
+                        "site_target": target_id,
+                        "product": "Test",
+                        "version": "1.0.0-test",
+                        "digest": SHA_A,
+                        "source": {
+                            "kind": "test",
+                            "reference": "test",
+                            "resolved_at": "2026-01-01T00:00:00Z",
+                        },
+                        "rules": {
+                            "source": "test rules",
+                            "version": "r1",
+                            "sha256": SHA_B,
+                            "count": 1,
+                        },
+                    }
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return None
+
+                def verify_cpu_pinning(self):
+                    pin_checks.append("check")
+                    return {
+                        "target": {
+                            "container_count": 1,
+                            "containers": {
+                                "waf-test": {
+                                    "configured_cpus": "0,2",
+                                    "pids": 1,
+                                    "verified_threads": 8,
+                                    "observed_cpus": ["0,2"],
+                                }
+                            },
+                        },
+                        "upstream": {
+                            "pid": 123,
+                            "verified_threads": 3,
+                            "observed_cpus": ["1,3"],
+                        },
+                    }
+
+            def fake_replay(target_id, **kwargs):
+                observed_settings.append(
+                    {
+                        "target_cpus": kwargs["settings"].target_cpus,
+                        "client_cpus": kwargs["settings"].client_cpus,
+                    }
+                )
+                raw_path = kwargs["raw_path"]
+                payload = b"{}"
+                raw_path.parent.mkdir(parents=True, exist_ok=True)
+                raw_path.write_bytes(payload)
+                raw_summary = {
+                    "corpus": {
+                        "total": 2,
+                        "selected": 2,
+                        "selected_black": 1,
+                        "selected_white": 1,
+                        "selection": "all",
+                        "format": "waf-bench-corpus-v1",
+                    }
+                }
+                return target_metrics(), raw_summary, hashlib.sha256(payload).hexdigest()
+
+            with mock.patch.object(
+                runner.harness, "docker_available", return_value=(True, "ok")
+            ), mock.patch.object(
+                runner.harness, "require_tools"
+            ), mock.patch.object(
+                runner.harness, "build_go_binary", side_effect=fake_build
+            ), mock.patch.object(
+                runner, "RunningTarget", FakeRunningTarget
+            ), mock.patch.object(
+                runner, "_replay_corpus", side_effect=fake_replay
+            ), mock.patch.object(
+                runner,
+                "collect_environment",
+                return_value={
+                    "host": "test-host",
+                    "cpu": "test-cpu",
+                    "memory": "8 GiB",
+                    "kernel": "test-kernel",
+                    "docker": "test-docker",
+                    "cpuset": "0-23",
+                    "origin": "test-origin",
+                    "upstream": "test-upstream",
+                },
+            ):
+                bundle = run_test_sets(
+                    TestSetRunSettings(
+                        corpora=(("wcp", pack),),
+                        targets=("0waf",),
+                        rules_path=rules,
+                        output_dir=output,
+                        run_id="strict-pin-run",
+                        pin_cores=12,
+                        cpu_partition=partition,
+                    )
+                )
+            summary = bundle["summary"]
+            scenario = summary["provenance"]["scenario"]
+            cpu_pinning = scenario["cpu_pinning"]
+            self.assertTrue(cpu_pinning["enabled"])
+            self.assertEqual(cpu_pinning["target_cpus"], list(partition.target_cpus))
+            self.assertEqual(cpu_pinning["client_cpus"], list(partition.client_cpus))
+            self.assertEqual(cpu_pinning["targets"]["0waf"]["check_count"], 2)
+            self.assertEqual(pin_checks, ["check", "check"])
+            self.assertEqual(
+                observed_settings,
+                [
+                    {
+                        "target_cpus": partition.target_cpus,
+                        "client_cpus": partition.client_cpus,
+                    }
+                ],
+            )
+            self.assertIn(
+                "--pin-cores 12",
+                " ".join(summary["provenance"]["command"]),
+            )
+            report = (output / "report.md").read_text(encoding="utf-8")
+            self.assertIn("CPU pinning", report)
+            self.assertIn("strict CPU affinity", report)
+
     def test_run_test_sets_assembles_report_with_mocked_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

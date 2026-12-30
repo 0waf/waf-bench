@@ -308,6 +308,11 @@ python3 scripts/bench-test-sets.py \
 
 Use `--targets all` for 0waf, SafeLine CE, Baota aaWAF, ModSecurity + OWASP
 CRS, and SecVec. Use `--limit N` for a deterministic proportional sample.
+By default targets are strictly pinned to 12 physical cores and the replay
+client plus disposable upstream are pinned to complementary logical CPUs;
+use `--pin-cores N` or `--no-pin-cores` to override. The runner records the
+partition, launches replay under `taskset`, and verifies target/upstream
+affinity before and after every corpus.
 `--secvec-block-mode alert` (default) blocks on SecVec's native
 `DetectionResult.Alert`; `--secvec-block-mode would_block` selects the
 stricter shadow policy. `--secvec-max-request-bytes` defaults to 16 MiB and

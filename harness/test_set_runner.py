@@ -19,6 +19,12 @@ from .corpus_pack import (
     read_corpus_pack_header,
     verify_corpus_pack,
 )
+from .cpu_pinning import (
+    CpuPartition,
+    format_cpu_list,
+    plan_cpu_partition,
+    validate_cpu_partition,
+)
 from .errors import PerfFailure, PerfSkip, UsageError
 from .report import (
     _cell,
@@ -80,6 +86,8 @@ class TestSetRunSettings:
     origin: str = "self-hosted-workstation"
     replace: bool = False
     use_cache: bool = False
+    pin_cores: int | None = None
+    cpu_partition: CpuPartition | None = None
     env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
 
 
@@ -159,6 +167,22 @@ def normalize_settings(settings: TestSetRunSettings) -> TestSetRunSettings:
         raise UsageError("--timeout must be a positive seconds or Go duration")
     if settings.limit is not None and settings.limit <= 0:
         raise UsageError("--limit must be positive")
+    cpu_partition = settings.cpu_partition
+    if settings.pin_cores is not None:
+        if settings.pin_cores <= 0:
+            raise UsageError("--pin-cores must be a positive integer")
+        cpu_partition = plan_cpu_partition(settings.pin_cores)
+    if cpu_partition is not None:
+        validate_cpu_partition(cpu_partition)
+    effective_pin_cores = (
+        settings.pin_cores
+        if settings.pin_cores is not None
+        else (
+            cpu_partition.requested_cores
+            if cpu_partition is not None
+            else None
+        )
+    )
     rules_path: Path | None = None
     if settings.rules_path is not None:
         rules_path = Path(settings.rules_path).expanduser().resolve()
@@ -217,6 +241,8 @@ def normalize_settings(settings: TestSetRunSettings) -> TestSetRunSettings:
         origin=settings.origin.strip() or "self-hosted-workstation",
         replace=settings.replace,
         use_cache=settings.use_cache,
+        pin_cores=effective_pin_cores,
+        cpu_partition=cpu_partition,
         env=dict(settings.env),
     )
 
@@ -251,6 +277,10 @@ def _sanitized_command(settings: TestSetRunSettings) -> list[str]:
                 str(settings.secvec_max_request_bytes),
             ]
         )
+    if settings.pin_cores is not None:
+        command.extend(["--pin-cores", str(settings.pin_cores)])
+    else:
+        command.append("--no-pin-cores")
     return command
 
 
@@ -421,6 +451,21 @@ def render_markdown(summary: Mapping[str, Any]) -> str:
             f"{_cell(scenario.get('target_workers'))}; "
             f"{_cell(scenario.get('fairness'))}"
         )
+        cpu_pinning = scenario.get("cpu_pinning")
+        if isinstance(cpu_pinning, dict) and cpu_pinning.get("enabled"):
+            target_cpus = format_cpu_list(
+                cpu_pinning.get("target_cpus") or []
+            )
+            client_cpus = format_cpu_list(
+                cpu_pinning.get("client_cpus") or []
+            )
+            lines.append(
+                f"- CPU pinning: targets {_cell(target_cpus)} "
+                f"({_cell(cpu_pinning.get('target_physical_cores'))} physical "
+                f"cores), replay/upstream {_cell(client_cpus)}; replay runs "
+                "under taskset and target/upstream affinity is verified "
+                "before and after every corpus."
+            )
     lines.append("")
 
     environment = (
@@ -589,6 +634,17 @@ def render_markdown(summary: Mapping[str, Any]) -> str:
             "encoders, and placeholders; GraphQL assumes availability at / and "
             "gRPC combinations are excluded."
         )
+    cpu_pinning = scenario.get("cpu_pinning")
+    if (
+        isinstance(cpu_pinning, dict)
+        and cpu_pinning.get("enabled")
+        and cpu_pinning.get("shared_physical_cores")
+    ):
+        lines.append(
+            "- Strict CPU pinning gives targets and replay/upstream disjoint "
+            "logical CPUs. Because targets use all host physical cores, "
+            "replay/upstream runs on their SMT sibling CPUs."
+        )
     target_names = {
         str(item.get("name"))
         for item in summary.get("targets") or []
@@ -625,6 +681,7 @@ def render_markdown(summary: Mapping[str, Any]) -> str:
 
 def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
     settings = normalize_settings(settings)
+    partition = settings.cpu_partition
     for name, corpus_path in settings.corpora:
         try:
             verify_corpus_pack(corpus_path, full=True)
@@ -698,12 +755,19 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
             upstream_description=DEFAULT_UPSTREAM_DESCRIPTION,
             raw_dir=settings.raw_dir,
             use_cache=settings.use_cache,
+            target_cpus=(
+                partition.target_cpus if partition is not None else ()
+            ),
+            client_cpus=(
+                partition.client_cpus if partition is not None else ()
+            ),
             env=dict(settings.env),
         )
         resolutions: list[dict[str, Any]] = []
         raw_by_corpus: dict[str, dict[str, dict[str, Any]]] = {
             name: {} for name, _ in settings.corpora
         }
+        pin_evidence_by_target: dict[str, dict[str, Any]] = {}
         def record_target(
             target_id: str,
             running: Any,
@@ -711,7 +775,35 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
             rss_pids: list[int] | None = None,
         ) -> None:
             resolutions.append(running.resolution)
+            pin_observation: dict[str, Any] = {
+                "check_count": 0,
+                "verified_phases": [],
+                "target": None,
+                "upstream": None,
+            }
+
+            def record_pin_check(phase: str, name: str) -> None:
+                if partition is None:
+                    return
+                verify = getattr(running, "verify_cpu_pinning", None)
+                if verify is None:
+                    raise PerfFailure(
+                        f"[{target_id}] target cannot verify strict CPU pinning"
+                    )
+                evidence = verify()
+                if not isinstance(evidence, dict):
+                    raise PerfFailure(
+                        f"[{target_id}] strict CPU pinning returned no evidence"
+                    )
+                pin_observation["check_count"] += 1
+                pin_observation["verified_phases"].append(f"{phase}:{name}")
+                if evidence.get("target") is not None:
+                    pin_observation["target"] = evidence["target"]
+                if evidence.get("upstream") is not None:
+                    pin_observation["upstream"] = evidence["upstream"]
+
             for name, corpus_path in settings.corpora:
+                record_pin_check("before", name)
                 raw_name = f"{target_id}-{name}.json"
                 raw_path = settings.raw_dir / raw_name
                 replay_kwargs: dict[str, Any] = {
@@ -737,6 +829,9 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                     "raw_sha256": raw_sha,
                     "raw_file": raw_name,
                 }
+                record_pin_check("after", name)
+            if partition is not None:
+                pin_evidence_by_target[target_id] = pin_observation
 
         for target_id in settings.targets:
             if target_id == SECVEC_TARGET_ID:
@@ -749,6 +844,12 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                     workers=settings.nginx_workers,
                     block_mode=settings.secvec_block_mode,
                     max_request_bytes=settings.secvec_max_request_bytes,
+                    target_cpus=(
+                        partition.target_cpus if partition is not None else ()
+                    ),
+                    client_cpus=(
+                        partition.client_cpus if partition is not None else ()
+                    ),
                 ) as running:
                     record_target(
                         target_id,
@@ -890,10 +991,23 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
             "warmup_runs": settings.warmup,
             "timeout": settings.timeout,
             "fairness": (
-                "same replay client concurrency, worker process or lane "
-                "count, disposable upstream, HTTP/1.1 raw replay, timeout, "
-                "and conservative HTTP 403 block classification across all "
-                "targets."
+                (
+                    "same replay client concurrency, worker process or lane "
+                    "count, strict CPU affinity "
+                    f"(targets: {format_cpu_list(partition.target_cpus)} on "
+                    f"{partition.target_physical_cores} physical cores; "
+                    f"replay/upstream: {format_cpu_list(partition.client_cpus)}), "
+                    "disposable upstream, HTTP/1.1 raw replay, timeout, and "
+                    "conservative HTTP 403 block classification across all "
+                    "targets."
+                )
+                if partition is not None
+                else (
+                    "same replay client concurrency, worker process or lane "
+                    "count, disposable upstream, HTTP/1.1 raw replay, timeout, "
+                    "and conservative HTTP 403 block classification across all "
+                    "targets."
+                )
             ),
             "worker_semantics": {
                 "nginx_targets": (
@@ -905,6 +1019,23 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                 ),
             },
         }
+        if partition is not None:
+            scenario_provenance["cpu_pinning"] = {
+                **partition.to_dict(),
+                "taskset": "util-linux taskset",
+                "verification": (
+                    "replay was launched and verified with taskset on the "
+                    "client CPU set; target container cgroup cpusets and host "
+                    "thread masks plus upstream thread masks were verified "
+                    "before and after every corpus"
+                ),
+                "targets": pin_evidence_by_target,
+            }
+        else:
+            scenario_provenance["cpu_pinning"] = {
+                "enabled": False,
+                "mode": "disabled",
+            }
         if secvec_build is not None:
             scenario_provenance.update(
                 {
