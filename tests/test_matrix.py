@@ -932,6 +932,29 @@ class MatrixSummaryTests(unittest.TestCase):
             self.assertTrue(Path(bundle["summary_path"]).is_file())
             self.assertTrue(Path(bundle["report_md_path"]).is_file())
             self.assertTrue(Path(bundle["manifest_path"]).is_file())
+            self.assertTrue(Path(bundle["site_entry_path"]).is_file())
+            validated = matrix.validate_matrix_bundle(out_dir)
+            self.assertEqual(validated["errors"], [])
+            self.assertTrue(validated["complete"])
+            site_entries = validated["site_entries"]
+            self.assertIsInstance(site_entries, list)
+            self.assertEqual(len(site_entries), 1)
+            site_entry = site_entries[0]
+            self.assertEqual(site_entry["kind"], matrix.MATRIX_KIND)
+            self.assertEqual(
+                [target["id"] for target in site_entry["targets"]],
+                [item[1] for item in matrix.MATRIX_TARGETS],
+            )
+            self.assertEqual(
+                [dataset["id"] for dataset in site_entry["datasets"]],
+                list(matrix.REPLAY_DATASETS),
+            )
+            self.assertTrue(site_entry["targets"][0]["local_build"])
+            self.assertEqual(
+                site_entry["reportPath"],
+                "reports/matrix-test/summary.json",
+            )
+            self.assertEqual(matrix.validate_matrix_site_index([site_entry]), [])
             report = Path(bundle["report_md_path"]).read_text(
                 encoding="utf-8"
             )
@@ -945,6 +968,56 @@ class MatrixSummaryTests(unittest.TestCase):
                 "nginx",
             ):
                 self.assertIn(needle, report)
+
+    def test_partial_bundle_does_not_write_site_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inputs = make_corpus(root)
+            out_dir = root / "partial"
+            results = make_target_results(out_dir)
+            settings = replace(
+                make_settings(out_dir, root / "cache", inputs=inputs),
+                targets=("0waf", "nginx"),
+                datasets=("wcp", "synthetic"),
+            )
+            environment = {
+                "host": "test-host",
+                "cpu": "test-cpu",
+                "cpu_count": 24,
+                "memory": "1 GiB",
+                "memory_total_kib": 1048576,
+                "kernel": "test-kernel",
+                "docker": "test-docker",
+                "cpuset": "0-23",
+                "origin": "test-origin",
+                "upstream": "test-upstream",
+            }
+            context = SuiteContext(
+                work_dir=root / "work",
+                raw_dir=out_dir / "raw",
+                replay_bin=root / "replay",
+                upstream_bin=root / "upstream",
+                replay_sha256="1" * 64,
+                upstream_sha256="2" * 64,
+            )
+            summary = matrix.build_matrix_summary(
+                settings,
+                target_results={
+                    runner: results[runner]
+                    for runner in ("0waf", "nginx")
+                },
+                dataset_inputs=inputs,
+                context=context,
+                environment=environment,
+                secvec_build=None,
+                command=None,
+            )
+            bundle = matrix.write_matrix_bundle(summary, out_dir)
+            self.assertIsNone(bundle["site_entry_path"])
+            self.assertFalse((out_dir / "site-entry.json").exists())
+            validated = matrix.validate_matrix_bundle(out_dir)
+            self.assertEqual(validated["errors"], [])
+            self.assertFalse(validated["complete"])
 
     def test_validate_rejects_incomplete_or_missing_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

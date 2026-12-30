@@ -105,6 +105,14 @@ class AaWafVhostTests(unittest.TestCase):
 
 
 class SuiteHelperTests(unittest.TestCase):
+    def test_go_build_env_disables_vcs_stamping(self) -> None:
+        env = suite.go_build_env({"GOFLAGS": "-mod=mod", "EXISTING": "1"})
+        self.assertEqual(env["GOWORK"], "off")
+        self.assertEqual(
+            env["GOFLAGS"], "-mod=readonly -buildvcs=false"
+        )
+        self.assertEqual(env["EXISTING"], "1")
+
     def test_pick_free_subnet_prefix(self) -> None:
         self.assertEqual(suite.pick_free_subnet_prefix([]), "172.30.200")
         used = ["172.30.200.0/24", "172.30.201.0/24"]

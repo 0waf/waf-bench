@@ -1,16 +1,17 @@
 # waf-bench
 
-`waf-bench` is an open-source comparison benchmark harness for four WAF
-targets: 0waf, SafeLine CE, Baota aaWAF, and ModSecurity + OWASP CRS. It also
-provides an optional native Nginx no-WAF performance baseline and optional
-supplementary comparisons against a full-HTTP SecVec target using the pinned
-WCP and GoTestWAF test sets.
+`waf-bench` is an open-source comparison benchmark harness for six targets:
+0waf, SecVec, SafeLine CE, Baota aaWAF, ModSecurity + OWASP CRS, and native
+Nginx. The unified matrix covers BlazeHTTP v0.3.0, WCP, the SecVec wild
+payload pack, GoTestWAF, and synthetic GET/POST requests with strict CPU
+pinning and reusable non-0waf target results.
 
 The repository resolves the latest official image/package for every target on
 each online run, records exact versions, digests, package SHA-256 values, and
 ruleset versions, and validates a unified `summary.json` / `manifest.json` /
-`report.md` bundle. Only reports with all four targets and complete evidence
-can be marked complete or imported into `0waf-site`.
+`report.md` bundle. Only complete matrix reports (or legacy four-target
+reports) with all required targets, datasets, and measured evidence can be
+marked complete or imported into `0waf-site`.
 
 ## Repository layout
 
@@ -20,7 +21,7 @@ loadgen/                Synthetic load generator (Go)
 upstream/               Disposable HTTP upstream (Go)
 banstate/               Ban-state tool using the public 0waf Go module
 harness/                Python harness package and benchmark CLIs
-harness/adapters/       Shared lifecycle and version adapters for four targets
+harness/adapters/       Shared lifecycle and version adapters for WAF targets
 harness/native_nginx.py Native Nginx (no WAF) baseline runner
 harness/corpus_pack.py  Compact random-access .wbcorpus reader/writer
 harness/secvec_target.py Build and lifecycle for the supplementary SecVec HTTP target
@@ -35,14 +36,16 @@ tests/                  Mock-only Python unit tests
 docs/                   Methodology, target adapters, report schema, running, limits
 ```
 
-## Four targets
+## Targets
 
 | Target directory | Site target | Product | Default resolution |
 | --- | --- | --- | --- |
 | `targets/0waf/` | `0waf` | 0waf | Latest public `0waf/0waf:latest` image + external rules catalog |
+| `harness/secvec_target.py` | `secvec` | SecVec HTTP detector | Pinned `github.com/yaklang/secvec@v0.4.2` Go module and HTTP proxy |
 | `targets/safeline/` | `safeline` | SafeLine CE | Official public compose file + official component images (`IMAGE_TAG=latest`) |
 | `targets/baota-aawaf/` | `aawaf` | 宝塔 aaWAF | Official `cloudwaf-latest.tar.gz` + `btwaf_mysql_openresty-latest.tar.gz` |
 | `targets/nginx-modsecurity/` | `modsecurity` | ModSecurity + OWASP CRS | Official rolling `owasp/modsecurity-crs:nginx` image |
+| `harness/native_nginx.py` | `nginx` | Nginx | Pinned public `nginx:1.30.6` baseline image |
 
 Upstream versions are never hardcoded. Each adapter supports pinned/offline
 overrides via environment variables and `scripts/targetctl.py`, while online
@@ -71,7 +74,8 @@ The default image is the pinned stable image `nginx:1.30.6`; override it with
 the measured `native_nginx` baseline to an existing reviewed four-target
 report and regenerates its validated bundle. Without `--report-dir`,
 `--output PATH` writes the standalone baseline JSON. The native baseline is
-optional; the four WAF targets remain required for `complete` status.
+optional in the legacy four-target schema; the unified six-target matrix
+includes native Nginx as a required target.
 
 ## Requirements
 
@@ -90,7 +94,7 @@ repository contains only real measurements from validated runs.
 Formal report bundles contain:
 
 ```text
-summary.json     # unified four-target evidence and metrics
+summary.json     # unified six-target matrix or legacy four-target evidence
 manifest.json    # sizes and SHA-256 hashes of bundle files
 report.md        # human-readable rendering (missing data shown as null/NOT RUN)
 site-entry.json  # only when complete; 0waf-site reports.json-compatible array
@@ -173,7 +177,7 @@ local image) and set `WAF_BENCH_OFFLINE=1` to inspect a local floating image
 without pulling. External rules remain required through `--rules` or
 `WAF_BENCH_RULES`, and no rules are bundled.
 
-## Full four-target live suite
+## Legacy four-target live suite
 
 `scripts/bench-four-targets.py` runs the full four-target comparison in one
 pass on a self-hosted Linux amd64 workstation and writes a validated report
@@ -253,9 +257,13 @@ python3 scripts/bench-matrix.py \
 ```
 
 The matrix bundle uses `kind: "waf-bench-matrix-report"` and contains
-`summary.json`, `report.md`, and `manifest.json`. A complete, unsampled run
+`summary.json`, `report.md`, `manifest.json`, and — for complete runs —
+`site-entry.json` compatible with `0waf-site`. A complete, unsampled run
 covers all six targets and all five workloads and marks `site_importable:
-true`; `--limit` runs are explicitly partial and cannot be imported.
+true`; `--limit` runs are explicitly partial and do not write a site entry.
+Use `python3 tools/validate_report.py <report-dir> --emit-site-entry PATH`
+to validate either a matrix or legacy report bundle and regenerate the site
+index entry.
 
 Non-0waf targets are result-cached under `.data/matrix-cache` and reused when
 their target version/digest, dataset version/hash, concurrencies/runs/timeouts,
@@ -264,6 +272,12 @@ all match exactly. Reused results keep their source run metadata, raw-file
 SHA-256 checks, and pinning evidence, and are marked `reused: true` in the
 report. `0waf` is always rerun; pass `--no-reuse-cache` to force every target
 to rerun.
+
+The replay, upstream, and synthetic loadgen binaries are built with
+`-buildvcs=false`, so Python/report-only changes in `waf-bench` do not change
+their hashes or invalidate third-party target caches. A real Go tool source,
+Go toolchain, target version/digest, dataset, host, or CPU-partition change
+still invalidates the cache.
 
 ## Supplementary SecVec HTTP target
 
@@ -379,8 +393,8 @@ external paths.
 
 ## Documentation
 
-- [docs/methodology.md](docs/methodology.md) — benchmark methodology and
-  four-target completeness rules
+- [docs/methodology.md](docs/methodology.md) — benchmark methodology,
+  matrix semantics, and completeness rules
 - [docs/test-sets.md](docs/test-sets.md) — WCP/GoTestWAF test sets, the
   supplementary SecVec full-HTTP target, projections, corpus pack format, and
   local run commands

@@ -283,7 +283,7 @@ def allocate_port(
 def go_build_env(env: Mapping[str, str]) -> dict[str, str]:
     result = dict(env)
     result["GOWORK"] = "off"
-    result["GOFLAGS"] = "-mod=readonly"
+    result["GOFLAGS"] = "-mod=readonly -buildvcs=false"
     return result
 
 

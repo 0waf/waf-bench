@@ -75,6 +75,7 @@ from .test_sets import (
 
 MATRIX_SCHEMA_VERSION = 1
 MATRIX_KIND = "waf-bench-matrix-report"
+MATRIX_MANIFEST_KIND = "waf-bench-matrix-manifest"
 MATRIX_TARGETS = (
     ("0waf", "0waf", "0waf"),
     ("secvec", "secvec", "SecVec HTTP detector"),
@@ -88,6 +89,20 @@ SITE_TO_RUNNER = {site: runner for runner, site, _ in MATRIX_TARGETS}
 TARGET_PRODUCTS = {runner: product for runner, _, product in MATRIX_TARGETS}
 REPLAY_DATASETS = ("blazehttp", "wcp", "secvec", "gotestwaf")
 ALL_DATASETS = (*REPLAY_DATASETS, "synthetic")
+_SITE_TARGET_ORDER = tuple(item[1] for item in MATRIX_TARGETS)
+_SITE_TARGET_ROLES = {
+    "0waf": "primary",
+    "secvec": "reference",
+    "nginx": "baseline",
+}
+_SITE_ENVIRONMENT_KEYS = (
+    "host",
+    "cpu",
+    "memory",
+    "kernel",
+    "docker",
+    "cpuset",
+)
 EXTERNAL_DATASETS = ("wcp", "secvec", "gotestwaf")
 DEFAULT_EXTERNAL_CORPORA = {
     "wcp": default_corpus_path("wcp"),
@@ -2238,6 +2253,23 @@ def validate_matrix_report(summary: Any) -> list[str]:
             errors.append(
                 "complete matrix report must not be sampled"
             )
+        ruleset = summary.get("ruleset")
+        if not isinstance(ruleset, dict):
+            errors.append(
+                "complete matrix report must contain ruleset metadata"
+            )
+        else:
+            for key in ("source", "version", "sha256"):
+                if not isinstance(ruleset.get(key), str) or not ruleset[key].strip():
+                    errors.append(
+                        f"complete matrix report ruleset.{key} is missing"
+                    )
+            if not re.fullmatch(
+                r"[0-9a-f]{64}", str(ruleset.get("sha256") or "")
+            ):
+                errors.append(
+                    "complete matrix report ruleset.sha256 is invalid"
+                )
     serialized = json.dumps(summary, ensure_ascii=False)
     for forbidden in (str(REPO_ROOT), "/home/"):
         if forbidden in serialized:
@@ -2245,6 +2277,567 @@ def validate_matrix_report(summary: Any) -> list[str]:
                 f"summary contains a local absolute path fragment: {forbidden}"
             )
     return errors
+
+
+def _is_safe_site_report_path(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if value.startswith("/") or "\\" in value:
+        return False
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value):
+        return False
+    return all(segment not in ("", ".", "..") for segment in value.split("/"))
+
+
+def _site_metric_payload(metrics: Any) -> dict[str, Any]:
+    if not isinstance(metrics, Mapping):
+        return {}
+    payload: dict[str, Any] = {}
+    for name in REQUIRED_METRICS:
+        item = metrics.get(name)
+        if isinstance(item, Mapping):
+            payload[name] = {
+                key: value
+                for key, value in item.items()
+                if key not in {"containers", "method", "processes"}
+            }
+        else:
+            payload[name] = item
+    return payload
+
+
+def _site_reuse_payload(item: Any) -> dict[str, str] | None:
+    if not isinstance(item, Mapping):
+        return None
+    payload = {
+        key: str(item[key])
+        for key in ("cache_key", "source_run_id", "source_generated_at")
+        if isinstance(item.get(key), str) and str(item[key]).strip()
+    }
+    return payload or None
+
+
+def _site_target_role(entry: Mapping[str, Any]) -> str:
+    runner_id = str(entry.get("runner_id") or entry.get("id") or "")
+    return _SITE_TARGET_ROLES.get(runner_id, "waf")
+
+
+def build_matrix_site_entry(
+    summary: Any,
+    summary_sha256: str,
+    *,
+    report_path: str,
+) -> dict[str, Any]:
+    errors = validate_matrix_report(summary)
+    if errors:
+        raise PerfFailure(
+            "cannot build a site entry from an invalid matrix report: "
+            + "; ".join(errors)
+        )
+    if not isinstance(summary, dict):
+        raise PerfFailure("matrix summary must be an object")
+    if not summary.get("complete") or not summary.get("site_importable"):
+        raise PerfFailure(
+            "cannot build a site entry from an incomplete matrix report"
+        )
+    if not re.fullmatch(r"[0-9a-f]{64}", summary_sha256.lower()):
+        raise ValueError("summary_sha256 must be 64 hex characters")
+    if not _is_safe_site_report_path(report_path):
+        raise ValueError(
+            "report_path must be a safe relative path without dot segments"
+        )
+
+    targets: list[dict[str, Any]] = []
+    for target in summary["targets"]:
+        item: dict[str, Any] = {
+            "id": target["id"],
+            "name": target.get("product") or target["id"],
+            "product": target.get("product") or target["id"],
+            "version": target["version"],
+            "digest": target["digest"],
+            "worker_processes": int(target["worker_processes"]),
+            "reused": bool(target.get("reused")),
+            "role": _site_target_role(target),
+        }
+        if isinstance(target.get("digest_kind"), str) and target["digest_kind"]:
+            item["digest_kind"] = target["digest_kind"]
+        if target["id"] == "0waf":
+            item["local_build"] = not bool(
+                re.fullmatch(r"v?\d+\.\d+\.\d+", str(target["version"]))
+            )
+        if isinstance(target.get("target_cpus"), list):
+            item["target_cpus"] = [int(value) for value in target["target_cpus"]]
+        reuse = _site_reuse_payload(target.get("reuse"))
+        if reuse is not None:
+            item["reuse"] = reuse
+        targets.append(item)
+
+    environment = summary["environment"]
+    environment_payload: dict[str, Any] = {
+        key: str(environment[key])
+        for key in _SITE_ENVIRONMENT_KEYS
+    }
+    if isinstance(environment.get("cpu_count"), int):
+        environment_payload["cpu_count"] = environment["cpu_count"]
+    for key in ("origin", "upstream"):
+        if isinstance(environment.get(key), str) and environment[key]:
+            environment_payload[key] = environment[key]
+
+    ruleset = summary["ruleset"]
+    ruleset_payload: dict[str, Any] = {
+        "source": str(ruleset["source"]),
+        "version": str(ruleset["version"]),
+        "sha256": str(ruleset["sha256"]).lower(),
+    }
+    if isinstance(ruleset.get("count"), int):
+        ruleset_payload["count"] = ruleset["count"]
+
+    dataset_payloads: list[dict[str, Any]] = []
+    for dataset in summary["datasets"]:
+        results_payload: dict[str, Any] = {}
+        for target in summary["targets"]:
+            site_id = str(target["id"])
+            result = dataset["results"][site_id]
+            result_item: dict[str, Any] = {
+                "metrics": _site_metric_payload(result["metrics"]),
+                "reused": bool(result.get("reused")),
+            }
+            if isinstance(result.get("corpus"), Mapping):
+                result_item["corpus"] = dict(result["corpus"])
+            if isinstance(result.get("raw_result"), str):
+                result_item["raw_result"] = result["raw_result"]
+            if isinstance(result.get("raw_sha256"), str):
+                result_item["raw_sha256"] = result["raw_sha256"]
+            reuse = _site_reuse_payload(result.get("reuse"))
+            if reuse is not None:
+                result_item["reuse"] = reuse
+            results_payload[site_id] = result_item
+        dataset_item: dict[str, Any] = {
+            "id": dataset["id"],
+            "name": dataset["name"],
+            "version": dataset["version"],
+            "source": dataset["source"],
+            "samples": int(dataset["samples"]),
+            "black": int(dataset["black"]),
+            "white": int(dataset["white"]),
+            "sha256": dataset["sha256"],
+            "results": results_payload,
+        }
+        if isinstance(dataset.get("revision"), str) and dataset["revision"]:
+            dataset_item["revision"] = dataset["revision"]
+        dataset_payloads.append(dataset_item)
+
+    raw_synthetic = summary["synthetic"]
+    synthetic_body: dict[str, Any] = {
+        "runId": raw_synthetic["runId"],
+        "date": raw_synthetic["date"],
+        "command": raw_synthetic["command"],
+        "concurrency": int(raw_synthetic["concurrency"]),
+        "warmup": raw_synthetic["warmup"],
+        "duration": raw_synthetic["duration"],
+        "scenarios": raw_synthetic["scenarios"],
+        "peak_rss_kib": raw_synthetic["peak_rss_kib"],
+        "worker_processes": raw_synthetic["worker_processes"],
+        "rawResults": raw_synthetic["rawResults"],
+        "reused": raw_synthetic["reused"],
+    }
+    if isinstance(raw_synthetic.get("timeout"), str):
+        synthetic_body["timeout"] = raw_synthetic["timeout"]
+    if isinstance(raw_synthetic.get("notes"), list):
+        synthetic_body["notes"] = raw_synthetic["notes"]
+    synthetic_body["sha256"] = canonical_json_sha256(synthetic_body)
+
+    provenance = summary["provenance"]
+    scenario = provenance.get("scenario") or {}
+    pinning = scenario.get("cpu_pinning") or {}
+    cache = scenario.get("cache") or {}
+    provenance_payload: dict[str, Any] = {
+        "command": list(provenance.get("command") or []),
+    }
+    if isinstance(pinning, dict):
+        pin_payload: dict[str, Any] = {
+            "enabled": bool(pinning.get("enabled")),
+        }
+        if pinning.get("enabled"):
+            if isinstance(pinning.get("target_physical_cores"), int):
+                pin_payload["target_physical_cores"] = pinning[
+                    "target_physical_cores"
+                ]
+            pin_payload["target_cpus"] = [
+                int(value) for value in (pinning.get("target_cpus") or [])
+            ]
+            pin_payload["client_cpus"] = [
+                int(value) for value in (pinning.get("client_cpus") or [])
+            ]
+        provenance_payload["cpu_pinning"] = pin_payload
+    if isinstance(cache, dict):
+        provenance_payload["cache"] = {
+            "reuse_enabled": bool(cache.get("reuse_enabled")),
+            "always_run_targets": list(cache.get("always_run_targets") or []),
+            "reused_targets": list(cache.get("reused_targets") or []),
+            "computed_targets": list(cache.get("computed_targets") or []),
+        }
+
+    entry = {
+        "kind": MATRIX_KIND,
+        "schema_version": MATRIX_SCHEMA_VERSION,
+        "id": str(summary["run_id"]),
+        "date": str(summary["date"]),
+        "generated_at": str(summary.get("generated_at") or ""),
+        "reportPath": report_path,
+        "sha256": summary_sha256.lower(),
+        "complete": True,
+        "status": "complete",
+        "ruleset": ruleset_payload,
+        "environment": environment_payload,
+        "targets": targets,
+        "datasets": dataset_payloads,
+        "synthetic": synthetic_body,
+        "provenance": provenance_payload,
+    }
+    errors = validate_matrix_site_index([entry])
+    if errors:
+        raise ValueError(
+            "generated matrix site entry failed validation: "
+            + "; ".join(errors)
+        )
+    return entry
+
+
+def validate_matrix_site_index(data: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(data, list):
+        return ["reports root value must be an array"]
+    seen_ids: set[str] = set()
+    for index, entry in enumerate(data):
+        label = f"reports[{index}]"
+        if not isinstance(entry, dict):
+            errors.append(f"{label} must be an object")
+            continue
+        report_id = entry.get("id")
+        if not isinstance(report_id, str) or not report_id.strip():
+            errors.append(f"{label}.id is missing")
+        elif report_id.strip() in seen_ids:
+            errors.append(f"{label}.id duplicates {report_id!r}")
+        else:
+            seen_ids.add(report_id.strip())
+        if not isinstance(entry.get("date"), str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}", str(entry.get("date") or "")
+        ):
+            errors.append(f"{label}.date must be YYYY-MM-DD")
+        if not isinstance(entry.get("generated_at"), str) or not entry["generated_at"]:
+            errors.append(f"{label}.generated_at is missing")
+        if not _is_safe_site_report_path(entry.get("reportPath")) and not isinstance(
+            entry.get("reportUrl"), str
+        ):
+            errors.append(
+                f"{label} must contain a safe reportPath or reportUrl"
+            )
+        if not re.fullmatch(r"[0-9a-f]{64}", str(entry.get("sha256") or "")):
+            errors.append(f"{label}.sha256 is invalid")
+        if entry.get("kind") != MATRIX_KIND:
+            errors.append(f"{label}.kind must be {MATRIX_KIND!r}")
+        if entry.get("schema_version") != MATRIX_SCHEMA_VERSION:
+            errors.append(
+                f"{label}.schema_version must be {MATRIX_SCHEMA_VERSION}"
+            )
+        if entry.get("complete") is not True or entry.get("status") != "complete":
+            errors.append(f"{label} must be a complete matrix report")
+        ruleset = entry.get("ruleset")
+        if not isinstance(ruleset, dict):
+            errors.append(f"{label}.ruleset must be an object")
+        else:
+            for key in ("source", "version"):
+                if not isinstance(ruleset.get(key), str) or not ruleset[key].strip():
+                    errors.append(f"{label}.ruleset.{key} is missing")
+            if not re.fullmatch(
+                r"[0-9a-f]{64}", str(ruleset.get("sha256") or "")
+            ):
+                errors.append(f"{label}.ruleset.sha256 is invalid")
+        environment = entry.get("environment")
+        if not isinstance(environment, dict):
+            errors.append(f"{label}.environment must be an object")
+        else:
+            for key in _SITE_ENVIRONMENT_KEYS:
+                if not isinstance(environment.get(key), str) or not environment[key].strip():
+                    errors.append(f"{label}.environment.{key} is missing")
+        targets = entry.get("targets")
+        target_ids: list[str] = []
+        if not isinstance(targets, list) or len(targets) != len(_SITE_TARGET_ORDER):
+            errors.append(
+                f"{label}.targets must contain all six matrix targets"
+            )
+        if isinstance(targets, list):
+            seen_targets: set[str] = set()
+            for target_index, target in enumerate(targets):
+                target_label = f"{label}.targets[{target_index}]"
+                if not isinstance(target, dict):
+                    errors.append(f"{target_label} must be an object")
+                    continue
+                target_id = target.get("id")
+                if target_id not in _SITE_TARGET_ORDER:
+                    errors.append(f"{target_label}.id is invalid")
+                    continue
+                if target_id in seen_targets:
+                    errors.append(f"{target_label}.id is duplicated")
+                seen_targets.add(target_id)
+                target_ids.append(target_id)
+                for key in ("name", "product", "version", "digest"):
+                    if not isinstance(target.get(key), str) or not target[key].strip():
+                        errors.append(f"{target_label}.{key} is missing")
+                if not isinstance(target.get("worker_processes"), int) or target[
+                    "worker_processes"
+                ] <= 0:
+                    errors.append(
+                        f"{target_label}.worker_processes must be positive"
+                    )
+                if not isinstance(target.get("reused"), bool):
+                    errors.append(f"{target_label}.reused must be a boolean")
+                if target.get("role") not in {
+                    "primary",
+                    "waf",
+                    "reference",
+                    "baseline",
+                }:
+                    errors.append(f"{target_label}.role is invalid")
+            if seen_targets != set(_SITE_TARGET_ORDER):
+                errors.append(f"{label}.targets is missing a target")
+        datasets = entry.get("datasets")
+        if not isinstance(datasets, list) or len(datasets) != len(REPLAY_DATASETS):
+            errors.append(
+                f"{label}.datasets must contain all four replay datasets"
+            )
+        if isinstance(datasets, list):
+            seen_datasets: set[str] = set()
+            for dataset_index, dataset in enumerate(datasets):
+                dataset_label = f"{label}.datasets[{dataset_index}]"
+                if not isinstance(dataset, dict):
+                    errors.append(f"{dataset_label} must be an object")
+                    continue
+                dataset_id = dataset.get("id")
+                if dataset_id not in REPLAY_DATASETS:
+                    errors.append(f"{dataset_label}.id is invalid")
+                elif dataset_id in seen_datasets:
+                    errors.append(f"{dataset_label}.id is duplicated")
+                else:
+                    seen_datasets.add(dataset_id)
+                for key in ("name", "version", "source"):
+                    if not isinstance(dataset.get(key), str) or not dataset[key].strip():
+                        errors.append(f"{dataset_label}.{key} is missing")
+                if not re.fullmatch(
+                    r"[0-9a-f]{64}", str(dataset.get("sha256") or "")
+                ):
+                    errors.append(f"{dataset_label}.sha256 is invalid")
+                for key in ("samples", "black", "white"):
+                    if not isinstance(dataset.get(key), int) or dataset[key] < 0:
+                        errors.append(
+                            f"{dataset_label}.{key} must be a non-negative int"
+                        )
+                results = dataset.get("results")
+                if not isinstance(results, dict):
+                    errors.append(f"{dataset_label}.results must be an object")
+                    continue
+                for target_id in _SITE_TARGET_ORDER:
+                    result = results.get(target_id)
+                    result_label = f"{dataset_label}.results.{target_id}"
+                    if not isinstance(result, dict):
+                        errors.append(f"{result_label} is missing")
+                        continue
+                    try:
+                        _validate_cached_metrics(
+                            result.get("metrics"), result_label
+                        )
+                    except PerfFailure as exc:
+                        errors.append(str(exc))
+                    if not isinstance(result.get("reused"), bool):
+                        errors.append(f"{result_label}.reused must be a boolean")
+            if seen_datasets != set(REPLAY_DATASETS):
+                errors.append(f"{label}.datasets is missing a dataset")
+        synthetic = entry.get("synthetic")
+        if not isinstance(synthetic, dict):
+            errors.append(f"{label}.synthetic must be an object")
+        else:
+            scenarios = synthetic.get("scenarios")
+            if not isinstance(scenarios, dict):
+                errors.append(f"{label}.synthetic.scenarios must be an object")
+            else:
+                for scenario in SCENARIO_NAMES:
+                    values = scenarios.get(scenario)
+                    if not isinstance(values, dict):
+                        errors.append(
+                            f"{label}.synthetic.scenarios.{scenario} is missing"
+                        )
+                        continue
+                    for target_id in _SITE_TARGET_ORDER:
+                        item = values.get(target_id)
+                        if not isinstance(item, dict) or not isinstance(
+                            item.get("requests_per_sec"), (int, float)
+                        ):
+                            errors.append(
+                                f"{label}.synthetic.scenarios.{scenario}.{target_id} is missing"
+                            )
+            for key in ("peak_rss_kib", "worker_processes", "rawResults", "reused"):
+                mapping = synthetic.get(key)
+                if not isinstance(mapping, dict) or any(
+                    target_id not in mapping for target_id in _SITE_TARGET_ORDER
+                ):
+                    errors.append(
+                        f"{label}.synthetic.{key} must cover every target"
+                    )
+            if isinstance(synthetic.get("sha256"), str):
+                body = {
+                    key: value
+                    for key, value in synthetic.items()
+                    if key != "sha256"
+                }
+                if canonical_json_sha256(body) != synthetic["sha256"].lower():
+                    errors.append(
+                        f"{label}.synthetic.sha256 does not match canonical JSON"
+                    )
+            else:
+                errors.append(f"{label}.synthetic.sha256 is missing")
+        serialized = json.dumps(entry, ensure_ascii=False)
+        for forbidden in (str(REPO_ROOT), "/home/"):
+            if forbidden in serialized:
+                errors.append(
+                    f"{label} contains a local absolute path fragment: {forbidden}"
+                )
+    return errors
+
+
+def validate_matrix_bundle(
+    report: Path | str,
+    *,
+    manifest_path: Path | str | None = None,
+) -> dict[str, Any]:
+    requested = Path(report).expanduser().resolve()
+    if requested.is_dir():
+        summary_path = requested / "summary.json"
+        bundle_dir = requested
+    elif requested.name == "manifest.json":
+        summary_path = requested.parent / "summary.json"
+        bundle_dir = requested.parent
+        if manifest_path is None:
+            manifest_path = requested
+    else:
+        summary_path = requested
+        bundle_dir = requested.parent
+    report_md_path = bundle_dir / "report.md"
+    site_entry_path = bundle_dir / "site-entry.json"
+    manifest_file = (
+        Path(manifest_path).expanduser().resolve()
+        if manifest_path is not None
+        else bundle_dir / "manifest.json"
+    )
+    errors: list[str] = []
+    summary: Any = None
+    summary_bytes: bytes | None = None
+    if not summary_path.is_file():
+        errors.append(f"summary.json not found at {summary_path}")
+    else:
+        try:
+            summary_bytes = summary_path.read_bytes()
+            summary = json.loads(summary_bytes.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            errors.append(f"cannot read matrix summary: {exc}")
+    if summary is not None:
+        errors.extend(validate_matrix_report(summary))
+    if not report_md_path.is_file():
+        errors.append(f"report.md not found at {report_md_path}")
+    manifest: Any = None
+    if not manifest_file.is_file():
+        errors.append(f"manifest.json not found at {manifest_file}")
+    else:
+        try:
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"cannot read matrix manifest: {exc}")
+    if isinstance(manifest, dict):
+        if manifest.get("kind") != MATRIX_MANIFEST_KIND:
+            errors.append(f"manifest.kind must be {MATRIX_MANIFEST_KIND!r}")
+        if isinstance(summary, dict):
+            for key in ("run_id", "date"):
+                if manifest.get(key) != summary.get(key):
+                    errors.append(f"manifest.{key} does not match summary")
+            if bool(manifest.get("complete")) != bool(summary.get("complete")):
+                errors.append("manifest.complete does not match summary")
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            errors.append("manifest.files must be an object")
+        else:
+            expected_files = [
+                ("summary", "summary.json"),
+                ("report_md", "report.md"),
+            ]
+            if site_entry_path.is_file():
+                expected_files.append(("site_entry", "site-entry.json"))
+            for key, filename in expected_files:
+                item = files.get(key)
+                if not isinstance(item, dict):
+                    errors.append(f"manifest.files.{key} is missing")
+                    continue
+                if item.get("path") != filename:
+                    errors.append(
+                        f"manifest.files.{key}.path must be {filename!r}"
+                    )
+                file_path = bundle_dir / filename
+                if not file_path.is_file():
+                    errors.append(f"{filename} listed in manifest is missing")
+                    continue
+                data = file_path.read_bytes()
+                if item.get("size_bytes") != len(data):
+                    errors.append(
+                        f"manifest.files.{key}.size_bytes does not match {filename}"
+                    )
+                if item.get("sha256") != sha256_bytes(data):
+                    errors.append(
+                        f"manifest.files.{key}.sha256 does not match {filename}"
+                    )
+    site_entries: list[dict[str, Any]] | None = None
+    if site_entry_path.is_file():
+        try:
+            loaded = json.loads(site_entry_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"cannot read matrix site-entry.json: {exc}")
+            loaded = None
+        if loaded is not None:
+            errors.extend(validate_matrix_site_index(loaded))
+            if isinstance(loaded, list) and len(loaded) == 1 and isinstance(
+                loaded[0], dict
+            ):
+                site_entries = loaded
+                entry = loaded[0]
+                if isinstance(summary, dict):
+                    if entry.get("id") != summary.get("run_id"):
+                        errors.append("site-entry id does not match summary")
+                    if entry.get("date") != summary.get("date"):
+                        errors.append("site-entry date does not match summary")
+                    if summary_bytes is not None and entry.get(
+                        "sha256"
+                    ) != sha256_bytes(summary_bytes):
+                        errors.append(
+                            "site-entry sha256 does not match summary.json"
+                        )
+    elif isinstance(summary, dict) and summary.get("complete"):
+        errors.append(
+            "complete matrix report is missing site-entry.json"
+        )
+    complete = bool(
+        isinstance(summary, dict) and summary.get("complete") and not errors
+    )
+    return {
+        "summary": summary,
+        "summary_bytes": summary_bytes,
+        "summary_path": summary_path,
+        "manifest": manifest,
+        "manifest_path": manifest_file if manifest_file.is_file() else None,
+        "report_md_path": report_md_path if report_md_path.is_file() else None,
+        "site_entry_path": site_entry_path if site_entry_path.is_file() else None,
+        "site_entries": site_entries,
+        "errors": errors,
+        "incomplete": [],
+        "complete": complete,
+    }
 
 
 def render_matrix_markdown(summary: Mapping[str, Any]) -> str:
@@ -2540,6 +3133,7 @@ def write_matrix_bundle(
     output_dir: Path,
     *,
     command: list[str] | None = None,
+    report_path: str | None = None,
 ) -> dict[str, Any]:
     summary = _sanitize_local_paths(dict(summary))
     errors = validate_matrix_report(summary)
@@ -2561,25 +3155,51 @@ def write_matrix_bundle(
     summary_bytes = _write_json(output_dir / "summary.json", summary)
     report_md = render_matrix_markdown(summary).encode("utf-8")
     (output_dir / "report.md").write_bytes(report_md)
+    site_entry_path: Path | None = None
+    site_entry_bytes: bytes | None = None
+    if summary.get("complete") and summary.get("site_importable"):
+        chosen_report_path = (
+            report_path
+            if report_path is not None
+            else f"reports/{summary.get('run_id')}/summary.json"
+        )
+        entry = build_matrix_site_entry(
+            summary,
+            sha256_bytes(summary_bytes),
+            report_path=chosen_report_path,
+        )
+        site_entry_path = output_dir / "site-entry.json"
+        site_entry_bytes = _write_json(site_entry_path, [entry])
+    else:
+        stale_site_entry = output_dir / "site-entry.json"
+        if stale_site_entry.is_file():
+            stale_site_entry.unlink()
+    files_payload: dict[str, Any] = {
+        "summary": {
+            "path": "summary.json",
+            "size_bytes": len(summary_bytes),
+            "sha256": sha256_bytes(summary_bytes),
+        },
+        "report_md": {
+            "path": "report.md",
+            "size_bytes": len(report_md),
+            "sha256": sha256_bytes(report_md),
+        },
+    }
+    if site_entry_bytes is not None:
+        files_payload["site_entry"] = {
+            "path": "site-entry.json",
+            "size_bytes": len(site_entry_bytes),
+            "sha256": sha256_bytes(site_entry_bytes),
+        }
     manifest = {
         "schema_version": MATRIX_SCHEMA_VERSION,
-        "kind": "waf-bench-matrix-manifest",
+        "kind": MATRIX_MANIFEST_KIND,
         "run_id": summary.get("run_id"),
         "date": summary.get("date"),
         "status": summary.get("status"),
         "complete": bool(summary.get("complete")),
-        "files": {
-            "summary": {
-                "path": "summary.json",
-                "size_bytes": len(summary_bytes),
-                "sha256": sha256_bytes(summary_bytes),
-            },
-            "report_md": {
-                "path": "report.md",
-                "size_bytes": len(report_md),
-                "sha256": sha256_bytes(report_md),
-            },
-        },
+        "files": files_payload,
         "hashes": summary.get("hashes") or {},
         "generator": {
             "tool": "waf-bench unified matrix runner",
@@ -2595,6 +3215,7 @@ def write_matrix_bundle(
         "summary_path": str(output_dir / "summary.json"),
         "report_md_path": str(output_dir / "report.md"),
         "manifest_path": str(output_dir / "manifest.json"),
+        "site_entry_path": str(site_entry_path) if site_entry_path else None,
         "summary": summary,
     }
 
@@ -2603,6 +3224,7 @@ def run_matrix(
     settings: MatrixSettings,
     *,
     command: list[str] | None = None,
+    report_path: str | None = None,
 ) -> dict[str, Any]:
     settings = normalize_settings(settings)
     assert settings.output_dir is not None
@@ -2706,6 +3328,7 @@ def run_matrix(
             summary,
             settings.output_dir,
             command=command,
+            report_path=report_path,
         )
         log(f"wrote matrix report bundle to {settings.output_dir}")
         return bundle

@@ -1,0 +1,212 @@
+{
+  "schema_version": 1,
+  "kind": "waf-bench-matrix-manifest",
+  "run_id": "matrix-20261230-153640",
+  "date": "2026-12-30",
+  "status": "complete",
+  "complete": true,
+  "files": {
+    "summary": {
+      "path": "summary.json",
+      "size_bytes": 166599,
+      "sha256": "c70d40ceb640a1b8ee7bed81a9252f05cbcfdc40a8136b30bdc8402bb024eed8"
+    },
+    "report_md": {
+      "path": "report.md",
+      "size_bytes": 13624,
+      "sha256": "5116a051aa4d234a0a767c44d42000b4742afb8de1aa7e11129ec27f1df0265f"
+    },
+    "site_entry": {
+      "path": "site-entry.json",
+      "size_bytes": 75083,
+      "sha256": "a6019512913c3ed9ef6d943cb0a07d000d79f42c41c9f996441b361eb6112117"
+    }
+  },
+  "hashes": {
+    "datasets": [
+      {
+        "name": "BlazeHTTP",
+        "sha256": "583643f1d750e8d25efe188a192899be26fa3373d714f8b6702d287f99efc291"
+      },
+      {
+        "name": "WAF Comparison Project (WCP)",
+        "sha256": "32e33fa7a46758ab47ba36cbfedb4b01aa2730f1a935b8992564e6629bdd17df"
+      },
+      {
+        "name": "SecVec Wild GitHub Benchmark",
+        "sha256": "48cc9a93bcd2227ea8c2aa8b5992a102afde1b714b84e58b1351a68ace3f360e"
+      },
+      {
+        "name": "GoTestWAF default test cases",
+        "sha256": "4d2f2e25751691d09ee3c5de810d28127065c5c999de76f0c888d55f0714b396"
+      }
+    ],
+    "raw_results": [
+      {
+        "path": "raw/0waf-blazehttp.json",
+        "sha256": "bb7ce12d170007c7361e066eb01b8c030fa95f44b403a6643e71d97743d7e0ca"
+      },
+      {
+        "path": "raw/secvec-blazehttp.json",
+        "sha256": "9e42f996668cbe68e8cc337ddfcc63544f60ca0f6807e1f54fe45be66ec17080"
+      },
+      {
+        "path": "raw/safeline-blazehttp.json",
+        "sha256": "6235057f5e52e33319ef9fb33e39ca39f8fd9d6294b8edb5c5174723f60268f6"
+      },
+      {
+        "path": "raw/aawaf-blazehttp.json",
+        "sha256": "8a406d8ac007a854e0e3239fb065180c1dc2ac5de2ad6af7b94db78063483af8"
+      },
+      {
+        "path": "raw/modsecurity-blazehttp.json",
+        "sha256": "7d8ff78ddc7956bd5a7070532e3c0c48bc4427e94bbabe9878656714291dea67"
+      },
+      {
+        "path": "raw/nginx-blazehttp.json",
+        "sha256": "f6174332bfffd4344b7883d4f6b24aeac4e571b14c89374701a147b1bf1433cc"
+      },
+      {
+        "path": "raw/0waf-wcp.json",
+        "sha256": "6104bf2a8d43472fe6eaafa46946659fd5c3dfb4ddd42765cea7db5bb031ac32"
+      },
+      {
+        "path": "raw/secvec-wcp.json",
+        "sha256": "74f9353752cad19f22d07c55ad79054ddb648425dfc83785011220a49d946c68"
+      },
+      {
+        "path": "raw/safeline-wcp.json",
+        "sha256": "6bda615c70cd791fbbc5993206636dff94bc6dc8eac6ef3c49973e7dc53c8c3c"
+      },
+      {
+        "path": "raw/aawaf-wcp.json",
+        "sha256": "cc9f7838893ff64f7722060a54f70401e4281383982171846bbe36bf710c855d"
+      },
+      {
+        "path": "raw/modsecurity-wcp.json",
+        "sha256": "bb4fa9564881ef52dfcc1ea7b1c934651c5c5fc97d8d25545f35e469d327b639"
+      },
+      {
+        "path": "raw/nginx-wcp.json",
+        "sha256": "268995a773faf1f4cac30b400dffa4b9d520b02952d1ce50bff6544f9d7c16d1"
+      },
+      {
+        "path": "raw/0waf-secvec.json",
+        "sha256": "d8499175eab2c5b4f7014ae863c0fd5a3f384ea33fb28f02d6152f746d379543"
+      },
+      {
+        "path": "raw/secvec-secvec.json",
+        "sha256": "2bbc5e66d5eef4b444e05f7f26e6c5f29af052536e9977a700774003ad12bf10"
+      },
+      {
+        "path": "raw/safeline-secvec.json",
+        "sha256": "d8d8572cdc892b6787a8848c8d687d56d88deada7cd09015dbb768159f90ff10"
+      },
+      {
+        "path": "raw/aawaf-secvec.json",
+        "sha256": "0106e6f25c725ea63059e9d51ec3a690acf5b96d4622f9a693a058451c2f60d3"
+      },
+      {
+        "path": "raw/modsecurity-secvec.json",
+        "sha256": "f0504ff21cbb92fa270630898656e1967c9e36ed633ca555a88da7685a3ae10d"
+      },
+      {
+        "path": "raw/nginx-secvec.json",
+        "sha256": "f87052e3b04883d113bcef02bb596297ce0b20af4e0c474acf037b5edf086c15"
+      },
+      {
+        "path": "raw/0waf-gotestwaf.json",
+        "sha256": "4e363192771f54fd27eba52cccf7002459ab1291f33029b2f08fa7b873386173"
+      },
+      {
+        "path": "raw/secvec-gotestwaf.json",
+        "sha256": "800c2ba0ea60e130c2f8787f2816bed10f4dc050a6b4ccb7163831d1e38a3b2b"
+      },
+      {
+        "path": "raw/safeline-gotestwaf.json",
+        "sha256": "178b6f27bc760adbf8fac7745dec63426bffb3d9f454b967cdeac086085fdbfa"
+      },
+      {
+        "path": "raw/aawaf-gotestwaf.json",
+        "sha256": "1004c6a4215cd42c2754904486528a105543949962ed84172648c7d74b0036b8"
+      },
+      {
+        "path": "raw/modsecurity-gotestwaf.json",
+        "sha256": "4eb9bd56a661a654a4262286b4fdbe7ecdded85a9883b0c4b16650b16c9b96ab"
+      },
+      {
+        "path": "raw/nginx-gotestwaf.json",
+        "sha256": "653292a54d947a9bad3598d82fce5a598666459aab34f961751553e576529c81"
+      },
+      {
+        "path": "raw/0waf-synthetic.json",
+        "sha256": "9f679e1abf7cff3725a2197ee85121faf2ee459a2cdcd0e914a304e56b606f76"
+      },
+      {
+        "path": "raw/secvec-synthetic.json",
+        "sha256": "3083eeeaf022ef4ee873d7818e20389d2826cd2a488eca6fe5ccd40a5e0834c2"
+      },
+      {
+        "path": "raw/safeline-synthetic.json",
+        "sha256": "8b5e263c9a1163b73ac371873892c4ff58104000fc5ca01b97d83be0f02a84bb"
+      },
+      {
+        "path": "raw/aawaf-synthetic.json",
+        "sha256": "4703a9bcadd5b063918b110e3fb28659cac2be27f375f5deeda659ea2a741454"
+      },
+      {
+        "path": "raw/modsecurity-synthetic.json",
+        "sha256": "6b611ac61e3648ba02c0367c440efd572af4be5707be4b38da34ca48287dffac"
+      },
+      {
+        "path": "raw/nginx-synthetic.json",
+        "sha256": "e2aedab7e2900d0030a740f0bd7b72b58c5a836a1c7a9758556efe33f9a7673b"
+      }
+    ],
+    "ruleset": "38a578f0d4d6d82a2336cb9a04040462576d09b0d2d1aa1f448e4ea94cdf0b66"
+  },
+  "generator": {
+    "tool": "waf-bench unified matrix runner",
+    "generated_at": "2026-12-30T15:40:10Z",
+    "command": [
+      "python3",
+      "scripts/bench-matrix.py",
+      "--targets",
+      "0waf,secvec,safeline,baota-aawaf,nginx-modsecurity,nginx",
+      "--datasets",
+      "blazehttp,wcp,secvec,gotestwaf,synthetic",
+      "--concurrency",
+      "64",
+      "--runs",
+      "1",
+      "--warmup",
+      "0",
+      "--timeout",
+      "30s",
+      "--external-concurrency",
+      "8",
+      "--external-runs",
+      "1",
+      "--external-warmup",
+      "0",
+      "--external-timeout",
+      "30s",
+      "--nginx-workers",
+      "8",
+      "--synthetic-concurrency",
+      "64",
+      "--synthetic-warmup",
+      "2s",
+      "--synthetic-duration",
+      "10s",
+      "--synthetic-timeout",
+      "60s",
+      "--pin-cores",
+      "12",
+      "--secvec-block-mode",
+      "alert",
+      "--secvec-max-request-bytes",
+      "16777216"
+    ]
+  }
+}

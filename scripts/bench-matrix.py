@@ -119,6 +119,11 @@ Example:
     )
     parser.add_argument("--output-dir", default="")
     parser.add_argument("--run-id", default="")
+    parser.add_argument(
+        "--report-path",
+        default="",
+        help="safe relative reportPath to embed in site-entry.json",
+    )
     parser.add_argument("--replace", action="store_true")
     parser.add_argument(
         "--concurrency",
@@ -338,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         bundle = run_matrix(
             settings,
             command=_sanitized_command(settings),
+            report_path=args.report_path.strip() or None,
         )
     except UsageError as exc:
         print(f"scripts/bench-matrix.py: {exc}", file=sys.stderr)
@@ -355,6 +361,11 @@ def main(argv: list[str] | None = None) -> int:
         f"summary: {bundle['summary_path']}\n"
         f"report: {bundle['report_md_path']}\n"
         f"manifest: {bundle['manifest_path']}"
+        + (
+            f"\nsite-entry: {bundle['site_entry_path']}"
+            if bundle.get("site_entry_path")
+            else ""
+        )
     )
     return 0
 
