@@ -171,7 +171,13 @@ def normalize_settings(settings: TestSetRunSettings) -> TestSetRunSettings:
     if settings.pin_cores is not None:
         if settings.pin_cores <= 0:
             raise UsageError("--pin-cores must be a positive integer")
-        cpu_partition = plan_cpu_partition(settings.pin_cores)
+        if cpu_partition is None:
+            cpu_partition = plan_cpu_partition(settings.pin_cores)
+        elif cpu_partition.requested_cores != settings.pin_cores:
+            raise UsageError(
+                f"cpu partition requests {cpu_partition.requested_cores} "
+                f"physical cores, but --pin-cores requested {settings.pin_cores}"
+            )
     if cpu_partition is not None:
         validate_cpu_partition(cpu_partition)
     effective_pin_cores = (
