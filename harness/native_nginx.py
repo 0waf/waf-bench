@@ -38,7 +38,7 @@ from .runtime import http_request
 from .synthetic import run_scenarios
 
 SCRIPT = "bench-native-nginx.py"
-DEFAULT_IMAGE = "nginx:1.30.6"
+DEFAULT_IMAGE = "nginx:1.30.9"
 IMAGE_ENV = "WAF_BENCH_NATIVE_NGINX_IMAGE"
 PRODUCT = "Nginx"
 DEFAULT_CONCURRENCY = 64

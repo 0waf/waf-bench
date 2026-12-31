@@ -19,7 +19,7 @@ metadata, or unrun metrics is partial and cannot be imported into
 An optional `native_nginx` object may accompany a complete four-target report
 as a no-WAF performance reference. It is measured with the same disposable
 upstream, client concurrency, BlazeHTTP corpus, synthetic scenarios, and
-pinned worker count (default 8), using the official `nginx:1.30.6` image.
+pinned worker count (default 8), using the official `nginx:1.30.9` image.
 Because Nginx has no WAF, attack requests are forwarded and measured
 detection is 0%; the baseline never substitutes for any required WAF target.
 

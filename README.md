@@ -45,7 +45,7 @@ docs/                   Methodology, target adapters, report schema, running, li
 | `targets/safeline/` | `safeline` | SafeLine CE | Official public compose file + official component images (`IMAGE_TAG=latest`) |
 | `targets/baota-aawaf/` | `aawaf` | 宝塔 aaWAF | Official `cloudwaf-latest.tar.gz` + `btwaf_mysql_openresty-latest.tar.gz` |
 | `targets/nginx-modsecurity/` | `modsecurity` | ModSecurity + OWASP CRS | Official rolling `owasp/modsecurity-crs:nginx` image |
-| `harness/native_nginx.py` | `nginx` | Nginx | Pinned public `nginx:1.30.6` baseline image |
+| `harness/native_nginx.py` | `nginx` | Nginx | Pinned public `nginx:1.30.9` baseline image |
 
 Upstream versions are never hardcoded. Each adapter supports pinned/offline
 overrides via environment variables and `scripts/targetctl.py`, while online
@@ -69,7 +69,7 @@ python3 scripts/bench-native-nginx.py \
   --nginx-workers 8
 ```
 
-The default image is the pinned stable image `nginx:1.30.6`; override it with
+The default image is the pinned stable image `nginx:1.30.9`; override it with
 `--image` or `WAF_BENCH_NATIVE_NGINX_IMAGE`. Passing `--report-dir` attaches
 the measured `native_nginx` baseline to an existing reviewed four-target
 report and regenerates its validated bundle. Without `--report-dir`,

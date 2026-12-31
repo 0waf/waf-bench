@@ -360,7 +360,7 @@ python3 scripts/bench-native-nginx.py \
   --report-dir reports/<run-id>
 ```
 
-The default image is `nginx:1.30.6`; override with `--image` or
+The default image is `nginx:1.30.9`; override with `--image` or
 `WAF_BENCH_NATIVE_NGINX_IMAGE`. The runner verifies the observed worker count
 with `docker top`, samples RSS with `docker stats`, measures the full
 BlazeHTTP corpus (conservative basis), and records the synthetic scenarios
