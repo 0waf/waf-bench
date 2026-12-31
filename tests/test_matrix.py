@@ -159,6 +159,32 @@ def make_resolution(
             "sha256": SHA_B,
             "count": 1,
         }
+    if runner_id == "secvec":
+        resolution["process"] = {
+            "model": "single-go-process",
+            "runtime": "go",
+            "gomaxprocs": 12,
+        }
+        resolution["detection"] = {
+            "limits": {
+                "max_regions": 8192,
+                "max_payload_bytes": 128 << 10,
+                "max_decode_bytes": 128 << 10,
+                "min_k": 2,
+                "max_k": 32,
+            },
+            "oversized_field_behavior": "omitted and marked Review/Incomplete",
+            "scenarios": {
+                "body_1m_allow": {
+                    "inspection": "incomplete",
+                    "reason": "payload_limit",
+                    "note": "1 MiB field exceeds the 128 KiB default budget",
+                }
+            },
+            "notes": [
+                "SecVec v0.4.2 admits at most 128 KiB of field payload by default."
+            ],
+        }
     return resolution
 
 
@@ -209,16 +235,17 @@ def make_target_results(
                 name: sample_scenario_result() for name in SCENARIO_NAMES
             },
             "peak_rss_kib": 1024.0,
-            "worker_processes": 8,
             "raw_sha256": matrix.sha256_bytes(synthetic_bytes),
             "raw_path": synthetic_path,
             "reused": False,
         }
+        if runner_id != "secvec":
+            synthetic["worker_processes"] = 12
         results[runner_id] = {
             "runner_id": runner_id,
             "site_id": site_id,
             "resolution": make_resolution(runner_id),
-            "worker_processes": 8,
+            "worker_processes": 12 if runner_id != "secvec" else None,
             "datasets": datasets,
             "synthetic": synthetic,
             "pin_evidence": {
@@ -740,16 +767,17 @@ class MatrixCacheTests(unittest.TestCase):
                 name: sample_scenario_result() for name in SCENARIO_NAMES
             },
             "peak_rss_kib": 1024.0,
-            "worker_processes": 8,
             "raw_sha256": matrix.sha256_bytes(synthetic_bytes),
             "raw_path": synthetic_path,
             "reused": False,
         }
+        if resolved.runner_id != "secvec":
+            synthetic["worker_processes"] = 12
         return {
             "runner_id": resolved.runner_id,
             "site_id": site_id,
             "resolution": resolved.resolution,
-            "worker_processes": 8,
+            "worker_processes": 12 if resolved.runner_id != "secvec" else None,
             "datasets": datasets,
             "synthetic": synthetic,
             "pin_evidence": {
@@ -1009,6 +1037,68 @@ class MatrixSummaryTests(unittest.TestCase):
                 list(matrix.REPLAY_DATASETS),
             )
             self.assertTrue(site_entry["targets"][0]["local_build"])
+            summary_targets = {
+                target["id"]: target for target in summary["targets"]
+            }
+            site_targets = {
+                target["id"]: target for target in site_entry["targets"]
+            }
+            self.assertEqual(
+                summary_targets["secvec"]["process_model"],
+                "single-go-process",
+            )
+            self.assertNotIn(
+                "worker_processes", summary_targets["secvec"]
+            )
+            self.assertEqual(
+                site_targets["secvec"]["process_model"],
+                "single-go-process",
+            )
+            self.assertNotIn("worker_processes", site_targets["secvec"])
+            self.assertEqual(summary_targets["0waf"]["worker_processes"], 12)
+            self.assertEqual(
+                summary_targets["0waf"]["process_model"],
+                "nginx-workers",
+            )
+            self.assertEqual(
+                summary["synthetic"]["worker_processes"],
+                {
+                    "0waf": 12,
+                    "safeline": 12,
+                    "aawaf": 12,
+                    "modsecurity": 12,
+                    "nginx": 12,
+                },
+            )
+            self.assertEqual(
+                summary["synthetic"]["limitations"]["secvec"]["scenarios"][
+                    "body_1m_allow"
+                ]["inspection"],
+                "incomplete",
+            )
+            zero_inspection = summary["synthetic"]["inspection"]["0waf"][
+                "body_1m_allow"
+            ]
+            self.assertEqual(zero_inspection["status"], "complete")
+            self.assertEqual(zero_inspection["mode"], "stream")
+            self.assertEqual(zero_inspection["window_bytes"], 65536)
+            self.assertEqual(zero_inspection["overlap_bytes"], 4096)
+            self.assertEqual(zero_inspection["stream_limit_bytes"], 16777216)
+            self.assertEqual(zero_inspection["body_bytes"], 1024 * 1024)
+            self.assertEqual(zero_inspection["windows"], 17)
+            self.assertEqual(zero_inspection["scanned_bytes"], 1114112)
+            self.assertEqual(
+                site_entry["synthetic"]["inspection"]["0waf"][
+                    "body_1m_allow"
+                ]["status"],
+                "complete",
+            )
+            self.assertEqual(
+                site_entry["synthetic"]["limitations"]["secvec"][
+                    "detection_limits"
+                ]["max_payload_bytes"],
+                128 << 10,
+            )
             self.assertEqual(
                 site_entry["reportPath"],
                 "reports/matrix-test/summary.json",
@@ -1023,6 +1113,9 @@ class MatrixSummaryTests(unittest.TestCase):
                 "SecVec wild payload",
                 "GoTestWAF",
                 "Synthetic requests",
+                "single Go process",
+                "Synthetic inspection limits",
+                "Synthetic inspection coverage",
                 "0waf",
                 "nginx",
             ):
@@ -1137,6 +1230,32 @@ class MatrixSummaryTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "results.0waf is missing" in error for error in errors
+                )
+            )
+            bad_secvec_workers = json.loads(json.dumps(summary))
+            bad_secvec = next(
+                target
+                for target in bad_secvec_workers["targets"]
+                if target["id"] == "secvec"
+            )
+            bad_secvec["worker_processes"] = 12
+            errors = matrix.validate_matrix_report(bad_secvec_workers)
+            self.assertTrue(
+                any(
+                    "worker_processes must be omitted for SecVec" in error
+                    for error in errors
+                )
+            )
+            bad_synthetic_workers = json.loads(json.dumps(summary))
+            bad_synthetic_workers["synthetic"]["worker_processes"][
+                "secvec"
+            ] = 12
+            errors = matrix.validate_matrix_report(bad_synthetic_workers)
+            self.assertTrue(
+                any(
+                    "synthetic.worker_processes.secvec must be omitted"
+                    in error
+                    for error in errors
                 )
             )
 

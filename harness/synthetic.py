@@ -174,7 +174,7 @@ def run_scenarios(
     duration: str,
     timeout: str,
     attack_status: int,
-    worker_processes: int,
+    worker_processes: int | None = None,
 ) -> dict[str, Any]:
     bodies = prepare_bodies(work_dir / "bodies")
     results: dict[str, Any] = {}
@@ -217,11 +217,13 @@ def run_scenarios(
     peak = float(sampler.peak_kib)
     if peak <= 0:
         raise PerfFailure("synthetic run produced no positive container RSS sample")
-    return {
+    result: dict[str, Any] = {
         "scenarios": results,
         "peak_rss_kib": round(peak, 3),
-        "worker_processes": worker_processes,
     }
+    if worker_processes is not None:
+        result["worker_processes"] = int(worker_processes)
+    return result
 
 
 def _js_scalar(value: Any) -> str:

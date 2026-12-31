@@ -66,7 +66,7 @@ GET/POST body scenarios. Nginx has no WAF, so attack requests are forwarded
 python3 scripts/bench-native-nginx.py \
   --corpus .data/blazehttp/testcases \
   --report-dir reports/<run-id> \
-  --nginx-workers 8
+  --nginx-workers 12
 ```
 
 The default image is the pinned stable image `nginx:1.30.9`; override it with
@@ -242,8 +242,9 @@ workflow, CPU partition, worker count, and report bundle:
   projection, not SecVec's native detector benchmark), GoTestWAF, and the
   synthetic GET/POST scenarios.
 - **Defaults**: strict 12-physical-core pinning for targets with complementary
-  SMT/remaining CPUs for replay and upstream, 8 workers/lanes, concurrency 64
-  for BlazeHTTP and synthetic replay, and concurrency 8 for external test
+  SMT/remaining CPUs for replay and upstream, 12 Nginx-family workers
+  (SecVec is a single Go process with no worker count), concurrency 64
+  for BlazeHTTP and synthetic replay, and concurrency 12 for external test
   sets.
 
 ```sh
@@ -293,10 +294,11 @@ starts a real TCP HTTP/1.1 reverse proxy:
 - the default decision is SecVec's native `DetectionResult.Alert` (`alert`);
   `--secvec-block-mode would_block` selects the stricter shadow
   `WOULD_BLOCK` policy instead;
-- the run uses 8 client keep-alive connections and 8 target workers by
-  default. For Nginx-based targets that is 8 verified `worker_processes`; for
-  SecVec it is 8 `HTTPWorker` lanes with `GOMAXPROCS=8`, recorded in report
-  provenance;
+- the run uses 8 client keep-alive connections and 12 Nginx-family workers by
+  default. Nginx-based targets use 12 verified `worker_processes`; SecVec is a
+  single Go process and has no `worker_processes` or worker-count setting.
+  Its Go runtime automatically uses the CPUs available to the pinned process
+  (`GOMAXPROCS=12` observed under 12-core pinning);
 - targets are strictly pinned to 12 physical cores by default, with the
   replay client and disposable upstream pinned to complementary logical CPUs;
   replay runs under taskset and target/upstream affinity is verified before
@@ -320,8 +322,8 @@ python3 scripts/bench-test-sets.py \
   --targets 0waf,secvec \
   --datasets wcp,gotestwaf \
   --rules /path/to/rules.json \
-  --concurrency 8 \
-  --nginx-workers 8 \
+  --concurrency 12 \
+  --nginx-workers 12 \
   --output-dir .data/test-set-runs/local-0waf-secvec
 ```
 

@@ -51,10 +51,14 @@ detector benchmark:
 - requests larger than `--secvec-max-request-bytes` (16 MiB by default) return
   HTTP 413 before scanning.
 
-For a fair comparison, `scripts/bench-test-sets.py` defaults to 8 client
-keep-alive connections (`--concurrency 8`) and 8 target workers
-(`--nginx-workers 8`). Nginx-based targets run 8 verified
-`worker_processes`; SecVec runs 8 `HTTPWorker` lanes and sets `GOMAXPROCS=8`.
+For a fair comparison, `scripts/bench-test-sets.py` defaults to 12 client
+keep-alive connections (`--concurrency 12`) and 12 Nginx-family workers
+(`--nginx-workers 12`). Nginx-based targets run 12 verified
+`worker_processes`; SecVec is a single Go process without a
+`worker_processes` or worker-count setting (`GOMAXPROCS` follows the pinned
+CPU affinity). SecVec v0.4.2's default detector has a 128 KiB field/decode
+budget; a 1 MiB single form field is omitted and reported as
+`Review/Incomplete` rather than `Alert` in the default `alert` mode.
 Targets are also strictly pinned to 12 physical cores by default, while the
 replay client and disposable upstream use complementary logical CPUs. The
 replay client runs under `taskset`, and the runner verifies container cgroup
@@ -211,16 +215,16 @@ python3 scripts/fetch-test-sets.py build secvec --max-per-label 500 \
   --out .data/corpora/secvec-smoke.wbcorpus --replace
 ```
 
-Run WCP and GoTestWAF against 0waf and the SecVec full-HTTP target with 8
-client connections and 8 target workers:
+Run WCP and GoTestWAF against 0waf and the SecVec full-HTTP target with 12
+client connections and 12 Nginx-family workers:
 
 ```sh
 python3 scripts/bench-test-sets.py \
   --targets 0waf,secvec \
   --datasets wcp,gotestwaf \
   --rules /path/to/rules.json \
-  --concurrency 8 \
-  --nginx-workers 8 \
+  --concurrency 12 \
+  --nginx-workers 12 \
   --output-dir .data/test-set-runs/local-0waf-secvec
 ```
 
@@ -230,8 +234,7 @@ SecVec-only runs do not require a 0waf rules catalog:
 python3 scripts/bench-test-sets.py \
   --targets secvec \
   --datasets wcp,gotestwaf \
-  --concurrency 8 \
-  --nginx-workers 8 \
+  --concurrency 12 \
   --output-dir .data/test-set-runs/local-secvec
 ```
 

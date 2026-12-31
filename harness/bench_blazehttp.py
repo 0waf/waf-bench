@@ -48,7 +48,7 @@ Environment overrides:
                         Tool image for extraction
                         (default: 0waf/libwaf-tools:v0.1.4)
   WAF_CORPUS_DIR        BlazeHTTP testcases directory (default: .data/blazehttp/testcases)
-  NGINX_WORKERS         NGINX worker_processes value (default: 8; verified via /proc)
+  NGINX_WORKERS         NGINX worker_processes value (default: 12; verified via /proc)
   CLIENT_CONCURRENCY    concurrent client workers (default: 64)
   RUNS                  measured full-corpus keep-alive runs (default: 2)
   WARMUP_RUNS           warmup full-corpus runs (default: 1)
@@ -94,7 +94,7 @@ def parse_settings(env: Mapping[str, str]) -> Settings:
     raw_rules = env.get("WAF_BENCH_RULES", "").strip()
     rules_path = Path(raw_rules).expanduser() if raw_rules else None
     nginx_workers = harness.parse_positive_int(
-        "NGINX_WORKERS", env.get("NGINX_WORKERS", "8")
+        "NGINX_WORKERS", env.get("NGINX_WORKERS", "12")
     )
     client_concurrency = harness.parse_positive_int(
         "CLIENT_CONCURRENCY", env.get("CLIENT_CONCURRENCY", "64")

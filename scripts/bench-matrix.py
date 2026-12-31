@@ -135,16 +135,19 @@ Example:
     parser.add_argument("--timeout", default="30s")
     parser.add_argument(
         "--external-concurrency",
-        default="8",
-        help="external test-set client concurrency (default: 8)",
+        default="12",
+        help="external test-set client concurrency (default: 12)",
     )
     parser.add_argument("--external-runs", default="1")
     parser.add_argument("--external-warmup", default="0")
     parser.add_argument("--external-timeout", default="30s")
     parser.add_argument(
         "--nginx-workers",
-        default="8",
-        help="worker_processes/lanes and GOMAXPROCS for all targets (default: 8)",
+        default="12",
+        help=(
+            "worker_processes for Nginx-family targets; SecVec is a single "
+            "Go process (default: 12)"
+        ),
     )
     parser.add_argument("--synthetic-concurrency", default="64")
     parser.add_argument("--synthetic-warmup", default="2s")

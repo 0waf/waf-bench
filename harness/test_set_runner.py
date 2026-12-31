@@ -55,7 +55,7 @@ from .test_sets import ensure_local_data_path
 
 SUPPORTED_TARGET_ORDER = (*TARGET_ORDER, SECVEC_TARGET_ID)
 DEFAULT_TARGETS = ("0waf",)
-DEFAULT_CONCURRENCY = 8
+DEFAULT_CONCURRENCY = 12
 DEFAULT_RUNS = 1
 DEFAULT_WARMUP = 0
 DEFAULT_TIMEOUT = "30s"
@@ -158,7 +158,6 @@ def normalize_settings(settings: TestSetRunSettings) -> TestSetRunSettings:
     if settings.nginx_workers <= 0:
         raise UsageError("--nginx-workers must be positive")
     validate_secvec_options(
-        workers=settings.nginx_workers,
         block_mode=settings.secvec_block_mode,
         max_request_bytes=settings.secvec_max_request_bytes,
     )
@@ -405,15 +404,44 @@ def validate_test_set_report(summary: Any) -> list[str]:
     if isinstance(provenance, dict):
         scenario = provenance.get("scenario")
         if isinstance(scenario, dict):
-            for key in ("client_concurrency", "target_workers"):
-                value = scenario.get(key)
+            concurrency = scenario.get("client_concurrency")
+            if (
+                not isinstance(concurrency, int)
+                or isinstance(concurrency, bool)
+                or concurrency <= 0
+            ):
+                errors.append(
+                    "provenance.scenario.client_concurrency must be a positive integer"
+                )
+            targets = summary.get("targets")
+            target_names = {
+                str(item.get("name"))
+                for item in (targets if isinstance(targets, list) else [])
+                if isinstance(item, dict)
+            }
+            if any(name != SECVEC_TARGET_ID for name in target_names):
+                workers = scenario.get("nginx_workers", scenario.get("target_workers"))
                 if (
-                    not isinstance(value, int)
-                    or isinstance(value, bool)
-                    or value <= 0
+                    not isinstance(workers, int)
+                    or isinstance(workers, bool)
+                    or workers <= 0
                 ):
                     errors.append(
-                        f"provenance.scenario.{key} must be a positive integer"
+                        "provenance.scenario.nginx_workers must be a positive integer"
+                    )
+            if SECVEC_TARGET_ID in target_names:
+                if scenario.get("secvec_process_model") != "single-go-process":
+                    errors.append(
+                        "provenance.scenario.secvec_process_model must be single-go-process"
+                    )
+                gomaxprocs = scenario.get("secvec_gomaxprocs")
+                if (
+                    not isinstance(gomaxprocs, int)
+                    or isinstance(gomaxprocs, bool)
+                    or gomaxprocs <= 0
+                ):
+                    errors.append(
+                        "provenance.scenario.secvec_gomaxprocs must be a positive integer"
                     )
 
     serialized = json.dumps(summary, ensure_ascii=False)
@@ -451,11 +479,20 @@ def render_markdown(summary: Mapping[str, Any]) -> str:
         else {}
     )
     if scenario:
+        fairness_parts = [
+            f"client concurrency {_cell(scenario.get('client_concurrency'))}"
+        ]
+        nginx_workers = scenario.get("nginx_workers", scenario.get("target_workers"))
+        if nginx_workers is not None:
+            fairness_parts.append(
+                f"Nginx-family workers {_cell(nginx_workers)}"
+            )
+        if scenario.get("secvec_process_model") == "single-go-process":
+            fairness_parts.append("SecVec single Go process")
         lines.append(
-            f"- Fairness: client concurrency "
-            f"{_cell(scenario.get('client_concurrency'))}; target workers "
-            f"{_cell(scenario.get('target_workers'))}; "
-            f"{_cell(scenario.get('fairness'))}"
+            "- Fairness: "
+            + "; ".join(fairness_parts)
+            + f"; {_cell(scenario.get('fairness'))}"
         )
         cpu_pinning = scenario.get("cpu_pinning")
         if isinstance(cpu_pinning, dict) and cpu_pinning.get("enabled"):
@@ -661,9 +698,10 @@ def render_markdown(summary: Mapping[str, Any]) -> str:
             "- The SecVec target is a real TCP HTTP/1.1 reverse proxy: each "
             "complete raw wire request is scanned by SecVec HTTPWorker "
             "(HTTPWire1), blocked requests return HTTP 403, and allowed "
-            "requests are forwarded to the disposable upstream. It uses one "
-            "SecVec HTTPWorker lane per configured target worker and sets "
-            "GOMAXPROCS to the same count."
+            "requests are forwarded to the disposable upstream. It is a "
+            "single Go process with no worker_processes or worker-count "
+            "setting; GOMAXPROCS follows the CPUs available to the pinned "
+            "process."
         )
         max_request_bytes = scenario.get("secvec_max_request_bytes")
         if isinstance(max_request_bytes, int) and max_request_bytes > 0:
@@ -676,6 +714,13 @@ def render_markdown(summary: Mapping[str, Any]) -> str:
         lines.append(
             f"- SecVec target block mode is {_cell(scenario.get('secvec_block_mode', 'alert'))}; "
             f"requests larger than {max_request_text} return HTTP 413 before scanning."
+        )
+        lines.append(
+            "- SecVec v0.4.2 admits at most 128 KiB of field payload and "
+            "128 KiB of decoded data per request by default. A 1 MiB single "
+            "form field is omitted and marked Review/Incomplete "
+            "(HTTPPayloadLimit) rather than Alert in the default alert mode, "
+            "so 1 MiB POST throughput is not full-body inspection."
         )
     lines.append(
         "- These are descriptive single-host measurements; no SLO or product "
@@ -731,7 +776,6 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
         if SECVEC_TARGET_ID in settings.targets:
             secvec_build = build_secvec_server(
                 tmp / "secvec-build",
-                workers=settings.nginx_workers,
                 block_mode=settings.secvec_block_mode,
                 max_request_bytes=settings.secvec_max_request_bytes,
                 env=settings.env,
@@ -847,7 +891,6 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                     secvec_build,
                     upstream_bin=upstream_bin,
                     work_dir=context.work_dir / "secvec-target",
-                    workers=settings.nginx_workers,
                     block_mode=settings.secvec_block_mode,
                     max_request_bytes=settings.secvec_max_request_bytes,
                     target_cpus=(
@@ -989,17 +1032,29 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                     "sha256": secvec_build.binary_sha256,
                 }
             )
+        has_nginx_target = any(
+            target_id != SECVEC_TARGET_ID
+            for target_id in settings.targets
+        )
         scenario_provenance: dict[str, Any] = {
             "mode": "keepalive_external_test_sets",
             "client_concurrency": settings.concurrency,
-            "target_workers": settings.nginx_workers,
+            "target_process_models": {
+                target_id: (
+                    "single-go-process"
+                    if target_id == SECVEC_TARGET_ID
+                    else "nginx-workers"
+                )
+                for target_id in settings.targets
+            },
             "measured_runs": settings.runs,
             "warmup_runs": settings.warmup,
             "timeout": settings.timeout,
             "fairness": (
                 (
-                    "same replay client concurrency, worker process or lane "
-                    "count, strict CPU affinity "
+                    "same replay client concurrency, Nginx-family "
+                    "worker_processes when applicable, SecVec single Go "
+                    "process, strict CPU affinity "
                     f"(targets: {format_cpu_list(partition.target_cpus)} on "
                     f"{partition.target_physical_cores} physical cores; "
                     f"replay/upstream: {format_cpu_list(partition.client_cpus)}), "
@@ -1009,10 +1064,11 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                 )
                 if partition is not None
                 else (
-                    "same replay client concurrency, worker process or lane "
-                    "count, disposable upstream, HTTP/1.1 raw replay, timeout, "
-                    "and conservative HTTP 403 block classification across all "
-                    "targets."
+                    "same replay client concurrency, Nginx-family "
+                    "worker_processes when applicable, SecVec single Go "
+                    "process, disposable upstream, HTTP/1.1 raw replay, "
+                    "timeout, and conservative HTTP 403 block classification "
+                    "across all targets."
                 )
             ),
             "worker_semantics": {
@@ -1020,11 +1076,14 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                     "worker_processes pinned and observed by the target adapter"
                 ),
                 "secvec": (
-                    "one SecVec HTTPWorker lane per configured worker with "
-                    "GOMAXPROCS set to the same count"
+                    "single Go process with no worker_processes or "
+                    "worker-count setting; GOMAXPROCS follows the CPUs "
+                    "available to the pinned process"
                 ),
             },
         }
+        if has_nginx_target:
+            scenario_provenance["nginx_workers"] = settings.nginx_workers
         if partition is not None:
             scenario_provenance["cpu_pinning"] = {
                 **partition.to_dict(),
@@ -1043,12 +1102,35 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                 "mode": "disabled",
             }
         if secvec_build is not None:
+            secvec_resolution = next(
+                (
+                    resolution
+                    for resolution in resolutions
+                    if resolution.get("name") == SECVEC_TARGET_ID
+                    or resolution.get("site_target") == SECVEC_TARGET_ID
+                ),
+                None,
+            )
+            secvec_process = (
+                secvec_resolution.get("process")
+                if isinstance(secvec_resolution, dict)
+                else None
+            )
+            secvec_detection = (
+                secvec_resolution.get("detection")
+                if isinstance(secvec_resolution, dict)
+                else None
+            )
             scenario_provenance.update(
                 {
                     "secvec_block_mode": settings.secvec_block_mode,
                     "secvec_max_request_bytes": settings.secvec_max_request_bytes,
-                    "secvec_workers": settings.nginx_workers,
-                    "secvec_gomaxprocs": secvec_build.metadata["gomaxprocs"],
+                    "secvec_process_model": "single-go-process",
+                    "secvec_gomaxprocs": (
+                        secvec_process.get("gomaxprocs")
+                        if isinstance(secvec_process, dict)
+                        else secvec_build.metadata["gomaxprocs"]
+                    ),
                     "secvec_representation": secvec_build.metadata[
                         "representation"
                     ],
@@ -1056,6 +1138,16 @@ def run_test_sets(settings: TestSetRunSettings) -> dict[str, Any]:
                     "secvec_model_sha256": secvec_build.metadata[
                         "model_sha256"
                     ],
+                    **(
+                        {
+                            "secvec_detection_limits": dict(
+                                secvec_detection["limits"]
+                            )
+                        }
+                        if isinstance(secvec_detection, dict)
+                        and isinstance(secvec_detection.get("limits"), dict)
+                        else {}
+                    ),
                 }
             )
         summary: dict[str, Any] = {

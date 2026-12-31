@@ -140,7 +140,9 @@ uses `kind: waf-bench-test-sets-report` with `formal_report: false` and
 `site_importable: false` and is not accepted by the formal report validator.
 That runner can target the four WAF products and the supplementary full-HTTP
 SecVec target; its provenance records client concurrency, target worker
-count, worker semantics, and SecVec module/binary/model evidence. SecVec RSS
+semantics, and SecVec module/binary/model evidence. Nginx-family targets
+record `worker_processes`; SecVec is a single Go process with no worker count
+(`GOMAXPROCS` follows pinned CPU affinity). SecVec RSS
 uses `/proc/<pid>/status` VmRSS (`metrics.rss_kib.processes` and `method`)
 rather than Docker `MemUsage`, and never changes the four-target completeness
 rule.

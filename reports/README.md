@@ -31,7 +31,9 @@ true:
   `date` are valid, and `complete` / `site_importable` are both `true`.
 - `targets` contains exactly the six targets `0waf`, `secvec`, `safeline`,
   `aawaf`, `modsecurity`, and `nginx`, each with exact version, immutable
-  digest/SHA-256, worker count, cache-reuse state, and role.
+  digest/SHA-256, execution model, cache-reuse state, and role. Nginx-family
+  targets record `worker_processes`; SecVec is a single Go process and omits
+  `worker_processes`.
 - `datasets` contains exactly the four replay workloads `blazehttp`, `wcp`,
   `secvec`, and `gotestwaf`, each with version, source, sample counts,
   SHA-256, and complete measured metrics for all six targets.
@@ -40,8 +42,11 @@ true:
   rejected for complete reports.
 - `synthetic` contains the five scenarios `benign_get`, `attack_get`,
   `body_4k_allow`, `body_64k_allow`, and `body_1m_allow` for all six targets,
-  plus observed workers, peak RSS, raw-result hashes, and a canonical JSON
-  `sha256`.
+  plus Nginx-family observed workers, peak RSS, raw-result hashes,
+  target-specific `limitations`, and a canonical JSON `sha256`. SecVec's
+  limitations record its default 128 KiB payload/decode budget and mark the
+  1 MiB POST scenario as incomplete (omitted field, `Review/Incomplete`,
+  no native `Alert` in `alert` mode).
 - `ruleset` records the external rules source, exact version, 64-hex SHA-256,
   and count; `0waf` always reruns while non-0waf targets may be reused only
   when their cache fingerprint matches exactly.
@@ -87,9 +92,9 @@ For a matrix report, `site-entry.json` maps `summary.json` as follows:
 | `date` | `date` |
 | relative path to `summary.json` | `reportPath` |
 | SHA-256 of `summary.json` bytes | `sha256` |
-| `targets[]` | `targets[]` with name, product, version, digest, workers, role, reuse |
+| `targets[]` | `targets[]` with name, product, version, digest, process model, Nginx-family workers (omitted for SecVec), role, reuse |
 | `datasets[]` | `datasets[]` with four replay workloads and six-target results |
-| `synthetic` | `synthetic` with five scenarios, peak RSS, workers, and hashes |
+| `synthetic` | `synthetic` with five scenarios, peak RSS, Nginx-family workers, inspection limitations, and hashes |
 | `ruleset` | `ruleset` |
 | `environment` | `environment` |
 | `provenance` | `provenance` (command, CPU pinning, cache reuse) |

@@ -60,7 +60,7 @@ Environment overrides:
                         (default: 0waf/libwaf-tools:v0.1.4)
   DURATION              per-scenario duration in seconds or Go duration (default: 3)
   CONCURRENCY           concurrent keep-alive connections (default: 8)
-  NGINX_WORKERS         NGINX worker_processes value (default: 8; verified via /proc)
+  NGINX_WORKERS         NGINX worker_processes value (default: 12; verified via /proc)
   TIMEOUT               per-request timeout in seconds or Go duration (default: 60)
   PACK_LOAD_RUNS        waf-pack-check load timing runs (default: 3)
   BODY_16M_REQUESTS     number of 16 MiB requests per stream/buffer scenario,
@@ -106,7 +106,7 @@ def parse_settings(env: Mapping[str, str]) -> Settings:
         "CONCURRENCY", env.get("CONCURRENCY", "8")
     )
     nginx_workers = harness.parse_positive_int(
-        "NGINX_WORKERS", env.get("NGINX_WORKERS", "8")
+        "NGINX_WORKERS", env.get("NGINX_WORKERS", "12")
     )
     timeout, _ = harness.parse_positive_duration(
         "TIMEOUT", env.get("TIMEOUT", "60")

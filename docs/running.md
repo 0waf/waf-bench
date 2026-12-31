@@ -223,9 +223,10 @@ self-signed console configuration through `WAF_BENCH_SAFELINE_TLS_CA`,
 Useful options:
 
 - `--concurrency` (default 64 for this four-target BlazeHTTP suite; the
-  supplementary `bench-test-sets.py` runner defaults to 8 for its 8-thread
+  supplementary `bench-test-sets.py` runner defaults to 12 for its 12-connection
   comparison), `--runs` (default 1), `--warmup` (default 0), `--timeout`
-  (default 30s), `--nginx-workers` (default 8; applied to all four targets;
+  (default 30s), `--nginx-workers` (default 12; applied to Nginx-family
+  targets only; SecVec is a single Go process without a worker count;
   the run aborts if observed worker counts are unreadable or do not match,
   and the observed counts are recorded in report provenance).
 - Benchmarks normalize `client_body_buffer_size=20m`,
@@ -281,17 +282,19 @@ or use `--limit N` in the runner. Sampling is deterministic and recorded in
 the report. WCP and GoTestWAF are the default test sets; the SecVec wild
 payload pack is optional and separate from the SecVec target.
 
-Run WCP and GoTestWAF against 0waf and the SecVec full-HTTP target with 8
-client connections and 8 target workers. Nginx-based targets use 8 verified
-`worker_processes`; SecVec uses 8 `HTTPWorker` lanes with `GOMAXPROCS=8`:
+Run WCP and GoTestWAF against 0waf and the SecVec full-HTTP target with 12
+client connections and 12 Nginx-family workers. Nginx-based targets use 12
+verified `worker_processes`; SecVec is a single Go process without a
+`worker_processes` or worker-count setting (`GOMAXPROCS` follows the pinned
+CPU affinity):
 
 ```sh
 python3 scripts/bench-test-sets.py \
   --datasets wcp,gotestwaf \
   --targets 0waf,secvec \
   --rules /path/to/rules.json \
-  --concurrency 8 \
-  --nginx-workers 8 \
+  --concurrency 12 \
+  --nginx-workers 12 \
   --output-dir .data/test-set-runs/2026-01-01-local-0waf-secvec
 ```
 
@@ -301,8 +304,7 @@ SecVec-only runs do not need `--rules`:
 python3 scripts/bench-test-sets.py \
   --datasets wcp,gotestwaf \
   --targets secvec \
-  --concurrency 8 \
-  --nginx-workers 8 \
+  --concurrency 12 \
   --output-dir .data/test-set-runs/2026-01-01-local-secvec
 ```
 
@@ -353,7 +355,7 @@ python3 scripts/bench-native-nginx.py \
   --corpus .data/blazehttp/testcases \
   --concurrency 64 \
   --runs 1 \
-  --nginx-workers 8 \
+  --nginx-workers 12 \
   --synthetic-concurrency 64 \
   --synthetic-warmup 2s \
   --synthetic-duration 10s \

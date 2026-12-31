@@ -213,7 +213,7 @@ class RunnerSettingsTests(unittest.TestCase):
         )
 
     def test_default_concurrency_and_targets_include_secvec(self) -> None:
-        self.assertEqual(DEFAULT_CONCURRENCY, 8)
+        self.assertEqual(DEFAULT_CONCURRENCY, 12)
         self.assertEqual(
             TARGET_ORDER,
             ("0waf", "safeline", "baota-aawaf", "nginx-modsecurity"),
@@ -245,8 +245,8 @@ class RunnerSettingsTests(unittest.TestCase):
                 )
             )
             self.assertEqual(normalized.targets, ("secvec",))
-            self.assertEqual(normalized.concurrency, 8)
-            self.assertEqual(normalized.nginx_workers, 8)
+            self.assertEqual(normalized.concurrency, 12)
+            self.assertEqual(normalized.nginx_workers, 12)
             with self.assertRaises(UsageError):
                 normalize_settings(
                     TestSetRunSettings(
@@ -368,7 +368,7 @@ class RunnerExecutionTests(unittest.TestCase):
                     self.target_id = target_id
                     self.target_port = 18080
                     self.rss_containers = ["waf-test"]
-                    self.worker_processes = 8
+                    self.worker_processes = 12
                     self.resolution = {
                         "name": target_id,
                         "site_target": target_id,
@@ -517,7 +517,7 @@ class RunnerExecutionTests(unittest.TestCase):
                     self.target_id = target_id
                     self.target_port = 18080
                     self.rss_containers = ["waf-test"]
-                    self.worker_processes = 8
+                    self.worker_processes = 12
                     self.resolution = {
                         "name": target_id,
                         "site_target": target_id,
@@ -653,10 +653,10 @@ class RunnerExecutionTests(unittest.TestCase):
                     "latest": False,
                     "resolved_at": "2026-01-01T00:00:00Z",
                 },
-                "worker": {
-                    "count": 8,
-                    "kind": "Go HTTPWorker lanes with shared immutable HTTPPlan",
-                    "gomaxprocs": 8,
+                "process": {
+                    "model": "single-go-process",
+                    "runtime": "go",
+                    "gomaxprocs": 12,
                     "plan_version": 1,
                     "model_sha256": {
                         "ranker": "1" * 64,
@@ -665,6 +665,18 @@ class RunnerExecutionTests(unittest.TestCase):
                         "review": "4" * 64,
                     },
                     "observed": True,
+                },
+                "detection": {
+                    "limits": {
+                        "max_regions": 8192,
+                        "max_payload_bytes": 128 << 10,
+                        "max_decode_bytes": 128 << 10,
+                        "min_k": 2,
+                        "max_k": 32,
+                    },
+                    "notes": [
+                        "SecVec v0.4.2 admits at most 128 KiB of field payload by default."
+                    ],
                 },
                 "missing_evidence": [],
             }
@@ -680,7 +692,6 @@ class RunnerExecutionTests(unittest.TestCase):
                     self.rss_containers = []
                     self.target_port = 18080
                     self.resolution = secvec_resolution
-                    self.worker_processes = 8
 
                 def __enter__(self):
                     return self
@@ -697,8 +708,8 @@ class RunnerExecutionTests(unittest.TestCase):
                 },
                 metadata={
                     "representation": "HTTPWire1",
-                    "gomaxprocs": 8,
-                    "model_sha256": secvec_resolution["worker"]["model_sha256"],
+                    "gomaxprocs": 12,
+                    "model_sha256": secvec_resolution["process"]["model_sha256"],
                 },
                 resolution=secvec_resolution,
             )
@@ -788,9 +799,13 @@ class RunnerExecutionTests(unittest.TestCase):
             self.assertEqual([item["name"] for item in summary["targets"]], ["secvec"])
             scenario = summary["provenance"]["scenario"]
             self.assertEqual(scenario["client_concurrency"], 8)
-            self.assertEqual(scenario["target_workers"], 8)
-            self.assertEqual(scenario["secvec_workers"], 8)
-            self.assertEqual(scenario["secvec_gomaxprocs"], 8)
+            self.assertNotIn("nginx_workers", scenario)
+            self.assertNotIn("target_workers", scenario)
+            self.assertNotIn("secvec_workers", scenario)
+            self.assertEqual(
+                scenario["secvec_process_model"], "single-go-process"
+            )
+            self.assertEqual(scenario["secvec_gomaxprocs"], 12)
             self.assertIn("fairness", scenario)
             self.assertTrue(
                 any(
@@ -807,8 +822,12 @@ class RunnerExecutionTests(unittest.TestCase):
             )
             self.assertEqual(validate_test_set_report(summary), [])
             report = (output / "report.md").read_text(encoding="utf-8")
-            self.assertIn("Fairness: client concurrency 8; target workers 8", report)
+            self.assertIn(
+                "Fairness: client concurrency 8; SecVec single Go process",
+                report,
+            )
             self.assertIn("The SecVec target is a real TCP HTTP/1.1 reverse proxy", report)
+            self.assertIn("128 KiB", report)
 
 
 if __name__ == "__main__":

@@ -6,13 +6,17 @@ import json
 from pathlib import Path
 from typing import Any
 
+BENCH_BODY_WINDOW_BYTES = 65536
+BENCH_BODY_OVERLAP_BYTES = 4096
+BENCH_BODY_STREAM_LIMIT_BYTES = 16777216
+
 
 def _body_policy() -> dict[str, Any]:
     return {
         "mode": "stream",
-        "window_bytes": 65536,
-        "overlap_bytes": 4096,
-        "stream_limit": 16777216,
+        "window_bytes": BENCH_BODY_WINDOW_BYTES,
+        "overlap_bytes": BENCH_BODY_OVERLAP_BYTES,
+        "stream_limit": BENCH_BODY_STREAM_LIMIT_BYTES,
         "stream_forward": False,
         "overflow": "block",
     }

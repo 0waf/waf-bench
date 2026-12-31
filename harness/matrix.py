@@ -39,6 +39,11 @@ from .report import (
     inspect_blazehttp_corpus,
 )
 from .report_schema import REQUIRED_METRICS
+from .policy import (
+    BENCH_BODY_OVERLAP_BYTES,
+    BENCH_BODY_STREAM_LIMIT_BYTES,
+    BENCH_BODY_WINDOW_BYTES,
+)
 from .secvec_target import (
     DEFAULT_SECVEC_BLOCK_MODE,
     DEFAULT_SECVEC_MAX_REQUEST_BYTES,
@@ -95,6 +100,16 @@ _SITE_TARGET_ROLES = {
     "secvec": "reference",
     "nginx": "baseline",
 }
+PROCESS_MODEL_NGINX = "nginx-workers"
+PROCESS_MODEL_SINGLE_GO = "single-go-process"
+_PROCESS_MODELS = {
+    runner_id: (
+        PROCESS_MODEL_SINGLE_GO
+        if runner_id == "secvec"
+        else PROCESS_MODEL_NGINX
+    )
+    for runner_id, _, _ in MATRIX_TARGETS
+}
 _SITE_ENVIRONMENT_KEYS = (
     "host",
     "cpu",
@@ -145,7 +160,7 @@ class MatrixSettings:
     runs: int = 1
     warmup: int = 0
     timeout: str = "30s"
-    external_concurrency: int = 8
+    external_concurrency: int = 12
     external_runs: int = 1
     external_warmup: int = 0
     external_timeout: str = "30s"
@@ -210,6 +225,23 @@ def _canonical_json(value: Any) -> str:
 
 def _canonical_sha256(value: Any) -> str:
     return sha256_bytes(_canonical_json(value).encode("utf-8"))
+
+
+def _zero_waf_body_inspection(body_bytes: int = 1024 * 1024) -> dict[str, Any]:
+    step = BENCH_BODY_WINDOW_BYTES - BENCH_BODY_OVERLAP_BYTES
+    remaining = max(0, body_bytes - BENCH_BODY_WINDOW_BYTES)
+    windows = 1 + (remaining + step - 1) // step if remaining else 1
+    scanned_bytes = body_bytes + (windows - 1) * BENCH_BODY_OVERLAP_BYTES
+    return {
+        "status": "complete",
+        "mode": "stream",
+        "window_bytes": BENCH_BODY_WINDOW_BYTES,
+        "overlap_bytes": BENCH_BODY_OVERLAP_BYTES,
+        "stream_limit_bytes": BENCH_BODY_STREAM_LIMIT_BYTES,
+        "body_bytes": body_bytes,
+        "windows": windows,
+        "scanned_bytes": scanned_bytes,
+    }
 
 
 def _sanitize_local_paths(value: Any) -> Any:
@@ -363,7 +395,6 @@ def normalize_settings(settings: MatrixSettings) -> MatrixSettings:
     if settings.limit is not None and settings.limit <= 0:
         raise UsageError("--limit must be positive")
     validate_secvec_options(
-        workers=settings.nginx_workers,
         block_mode=settings.secvec_block_mode,
         max_request_bytes=settings.secvec_max_request_bytes,
     )
@@ -766,14 +797,15 @@ def target_cache_fingerprint(
     environment: Mapping[str, Any],
 ) -> dict[str, Any]:
     partition = settings.cpu_partition
-    return {
+    process_model = _PROCESS_MODELS[resolved.runner_id]
+    fingerprint: dict[str, Any] = {
         "schema_version": MATRIX_SCHEMA_VERSION,
         "target_id": resolved.runner_id,
         "site_target": resolved.site_id,
+        "process_model": process_model,
         "target_identity": _strip_volatile(resolved.resolution),
         "datasets": _dataset_fingerprint(settings, inputs),
         "synthetic_enabled": "synthetic" in settings.datasets,
-        "nginx_workers": settings.nginx_workers,
         "cpu_partition": (
             partition.to_dict() if partition is not None else None
         ),
@@ -783,6 +815,9 @@ def target_cache_fingerprint(
         ),
         "tools": _tool_fingerprint(context),
     }
+    if process_model == PROCESS_MODEL_NGINX:
+        fingerprint["nginx_workers"] = settings.nginx_workers
+    return fingerprint
 
 
 def _cache_key(fingerprint: Mapping[str, Any]) -> str:
@@ -892,7 +927,7 @@ def store_cached_target(
     datasets: Mapping[str, Mapping[str, Any]],
     synthetic: Mapping[str, Any] | None,
     pin_evidence: Mapping[str, Any],
-    worker_processes: int,
+    worker_processes: int | None,
 ) -> None:
     if resolved.runner_id == "0waf":
         return
@@ -927,8 +962,11 @@ def store_cached_target(
                 "raw_sha256": sha256_bytes(raw_bytes),
                 "scenarios": synthetic["scenarios"],
                 "peak_rss_kib": synthetic["peak_rss_kib"],
-                "worker_processes": synthetic["worker_processes"],
             }
+            if synthetic.get("worker_processes") is not None:
+                stored_synthetic["worker_processes"] = synthetic[
+                    "worker_processes"
+                ]
         record = {
             "schema_version": MATRIX_SCHEMA_VERSION,
             "target_id": resolved.runner_id,
@@ -942,11 +980,12 @@ def store_cached_target(
             "resolution": _strip_volatile(
                 resolution if resolution is not None else resolved.resolution
             ),
-            "worker_processes": worker_processes,
             "pin_evidence": dict(pin_evidence),
             "datasets": stored_datasets,
             "synthetic": stored_synthetic,
         }
+        if worker_processes is not None:
+            record["worker_processes"] = worker_processes
         (temp_dir / "cache.json").write_text(
             json.dumps(record, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
@@ -1244,7 +1283,6 @@ def _start_target(
             resolved.secvec_build,
             upstream_bin=context.upstream_bin,
             work_dir=context.work_dir / "secvec-target",
-            workers=settings.nginx_workers,
             block_mode=settings.secvec_block_mode,
             max_request_bytes=settings.secvec_max_request_bytes,
             target_cpus=(
@@ -1291,6 +1329,7 @@ def _run_synthetic(
     else:
         sampler = RssSampler(list(running.rss_containers))
     attack_status = 200 if runner_id == "nginx" else 403
+    worker_processes = getattr(running, "worker_processes", None)
     result = run_synthetic_scenarios(
         context.loadgen_bin,
         base_url=running.base_url,
@@ -1301,28 +1340,32 @@ def _run_synthetic(
         duration=settings.synthetic_duration,
         timeout=settings.synthetic_timeout,
         attack_status=attack_status,
-        worker_processes=running.worker_processes,
+        worker_processes=worker_processes,
     )
     raw_record = {
         "target": site_id,
         "runner_id": runner_id,
-        "worker_processes": running.worker_processes,
+        "process_model": _PROCESS_MODELS[runner_id],
         "peak_rss_kib": result["peak_rss_kib"],
         "scenarios": result["scenarios"],
     }
+    if worker_processes is not None:
+        raw_record["worker_processes"] = int(worker_processes)
     raw_bytes = (
         json.dumps(raw_record, indent=2, sort_keys=True) + "\n"
     ).encode("utf-8")
     raw_path = settings.output_dir / "raw" / f"{site_id}-synthetic.json"
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     raw_path.write_bytes(raw_bytes)
-    return {
+    payload = {
         "scenarios": result["scenarios"],
         "peak_rss_kib": float(result["peak_rss_kib"]),
-        "worker_processes": int(running.worker_processes),
         "raw_sha256": sha256_bytes(raw_bytes),
         "raw_path": raw_path,
     }
+    if worker_processes is not None:
+        payload["worker_processes"] = int(worker_processes)
+    return payload
 
 
 def _run_fresh_target(
@@ -1339,10 +1382,17 @@ def _run_fresh_target(
     synthetic_payload: dict[str, Any] | None = None
     with _start_target(resolved, settings, context, partition) as running:
         if partition is not None:
+            if _PROCESS_MODELS[runner_id] == PROCESS_MODEL_SINGLE_GO:
+                execution = "single Go process"
+            else:
+                execution = (
+                    f"{getattr(running, 'worker_processes', settings.nginx_workers)} "
+                    "workers"
+                )
             log(
                 f"[{runner_id}] pinned target CPUs to "
                 f"{format_cpu_list(partition.target_cpus)} and verified "
-                f"{getattr(running, 'worker_processes', settings.nginx_workers)} workers"
+                f"{execution}"
             )
         for dataset_id in REPLAY_DATASETS:
             if dataset_id not in settings.datasets:
@@ -1418,7 +1468,9 @@ def _run_fresh_target(
             )
             synthetic_payload["reused"] = False
         resolution = running.resolution
-        worker_processes = int(running.worker_processes)
+        worker_processes = getattr(running, "worker_processes", None)
+        if worker_processes is not None:
+            worker_processes = int(worker_processes)
     return {
         "runner_id": runner_id,
         "site_id": site_id,
@@ -1508,7 +1560,6 @@ def _reuse_cached_target(
         synthetic_payload = {
             "scenarios": cached_synthetic["scenarios"],
             "peak_rss_kib": float(cached_synthetic["peak_rss_kib"]),
-            "worker_processes": int(cached_synthetic["worker_processes"]),
             "raw_sha256": raw_sha,
             "raw_path": raw_dest,
             "reused": True,
@@ -1518,13 +1569,20 @@ def _reuse_cached_target(
                 "source_generated_at": cache_record.get("created_at"),
             },
         }
+        if cached_synthetic.get("worker_processes") is not None:
+            synthetic_payload["worker_processes"] = int(
+                cached_synthetic["worker_processes"]
+            )
     pin_evidence = dict(cache_record.get("pin_evidence") or _pin_observation())
     pin_evidence["reused_from_cache"] = True
+    cached_workers = cache_record.get("worker_processes")
     return {
         "runner_id": runner_id,
         "site_id": site_id,
         "resolution": cache_record.get("resolution") or resolved.resolution,
-        "worker_processes": int(cache_record.get("worker_processes") or 0),
+        "worker_processes": (
+            int(cached_workers) if cached_workers is not None else None
+        ),
         "datasets": datasets_payload,
         "synthetic": synthetic_payload,
         "pin_evidence": pin_evidence,
@@ -1600,9 +1658,16 @@ def measure_matrix_target(
                     "raw_path": result["synthetic"]["raw_path"],
                     "scenarios": result["synthetic"]["scenarios"],
                     "peak_rss_kib": result["synthetic"]["peak_rss_kib"],
-                    "worker_processes": result["synthetic"][
-                        "worker_processes"
-                    ],
+                    **(
+                        {
+                            "worker_processes": result["synthetic"][
+                                "worker_processes"
+                            ]
+                        }
+                        if result["synthetic"].get("worker_processes")
+                        is not None
+                        else {}
+                    ),
                 }
                 if result.get("synthetic") is not None
                 else None
@@ -1666,7 +1731,7 @@ def _target_entry(
         "rules": resolution.get("rules") or {},
         "version_evidence": resolution.get("version_evidence") or [],
         "missing_evidence": resolution.get("missing_evidence") or [],
-        "worker_processes": int(result.get("worker_processes") or 0),
+        "process_model": _PROCESS_MODELS[runner_id],
         "target_cpus": (
             list(partition.target_cpus) if partition is not None else []
         ),
@@ -1678,6 +1743,8 @@ def _target_entry(
         "pin_evidence": result.get("pin_evidence") or _pin_observation(),
         "resolution": resolution,
     }
+    if result.get("worker_processes") is not None:
+        entry["worker_processes"] = int(result["worker_processes"])
     if result.get("reused"):
         entry["reuse"] = {
             "cache_key": result.get("cache_key"),
@@ -1837,6 +1904,7 @@ def build_matrix_summary(
         }
         peak_rss: dict[str, float] = {}
         workers: dict[str, int] = {}
+        limitations: dict[str, Any] = {}
         synthetic_raw_hashes: dict[str, str] = {}
         synthetic_reused: dict[str, bool] = {}
         for runner_id in settings.targets:
@@ -1856,7 +1924,31 @@ def build_matrix_summary(
                     )
                 scenarios[scenario][site_id] = item
             peak_rss[site_id] = float(synthetic["peak_rss_kib"])
-            workers[site_id] = int(synthetic["worker_processes"])
+            if synthetic.get("worker_processes") is not None:
+                workers[site_id] = int(synthetic["worker_processes"])
+            resolution = target_result.get("resolution")
+            detection = (
+                resolution.get("detection")
+                if isinstance(resolution, dict)
+                else None
+            )
+            if isinstance(detection, dict) and isinstance(
+                detection.get("limits"), dict
+            ):
+                limitation: dict[str, Any] = {
+                    "detection_limits": dict(detection["limits"])
+                }
+                if isinstance(
+                    detection.get("oversized_field_behavior"), str
+                ):
+                    limitation["oversized_field_behavior"] = detection[
+                        "oversized_field_behavior"
+                    ]
+                if isinstance(detection.get("scenarios"), dict):
+                    limitation["scenarios"] = detection["scenarios"]
+                if isinstance(detection.get("notes"), list):
+                    limitation["notes"] = detection["notes"]
+                limitations[site_id] = limitation
             raw_rel = f"raw/{site_id}-synthetic.json"
             raw_sha = str(synthetic["raw_sha256"])
             synthetic_raw_hashes[site_id] = raw_sha
@@ -1868,7 +1960,8 @@ def build_matrix_summary(
             "command": (
                 "waf-bench matrix runner synthetic GET/POST scenarios "
                 f"(concurrency {settings.synthetic_concurrency}, "
-                f"{settings.nginx_workers} workers, "
+                f"{settings.nginx_workers} Nginx-family workers, "
+                "SecVec single Go process, "
                 f"{settings.synthetic_warmup} warmup, "
                 f"{settings.synthetic_duration} per scenario)"
             ),
@@ -1885,9 +1978,25 @@ def build_matrix_summary(
             "notes": [
                 "Synthetic keep-alive GET and POST scenarios ran on the same pinned target and client CPUs as the replay datasets.",
                 "benign_get and POST bodies expect HTTP 200; attack_get expects HTTP 403 for WAF targets and HTTP 200 for native Nginx.",
+                f"Nginx-family targets use {settings.nginx_workers} worker_processes; SecVec is a single Go process and has no worker_processes or worker-count setting.",
                 "Peak RSS is sampled during the synthetic scenarios using Docker MemUsage for containers or /proc/<pid>/status VmRSS for SecVec.",
             ],
         }
+        if "secvec" in limitations:
+            synthetic_body["notes"].append(
+                "SecVec v0.4.2 admits at most 128 KiB of field payload per request by default; its 1 MiB POST result is incomplete and does not represent full-body inspection (see limitations.secvec)."
+            )
+        if "0waf" in settings.targets:
+            synthetic_body["inspection"] = {
+                "0waf": {
+                    "body_1m_allow": _zero_waf_body_inspection(),
+                }
+            }
+            synthetic_body["notes"].append(
+                "0waf uses the benchmark stream body policy (64 KiB window, 4 KiB overlap, 16 MiB stream limit); the 1 MiB POST is fully covered by 17 sliding windows over all 1,048,576 bytes."
+            )
+        if limitations:
+            synthetic_body["limitations"] = limitations
         synthetic_body["sha256"] = canonical_json_sha256(synthetic_body)
         synthetic_payload = synthetic_body
 
@@ -1989,6 +2098,10 @@ def build_matrix_summary(
             "timeout": settings.synthetic_timeout,
         },
         "nginx_workers": settings.nginx_workers,
+        "target_process_models": {
+            RUNNER_TO_SITE[runner_id]: _PROCESS_MODELS[runner_id]
+            for runner_id in settings.targets
+        },
         "cpu_pinning": (
             {
                 **partition.to_dict(),
@@ -2062,6 +2175,182 @@ def build_matrix_summary(
     return _sanitize_local_paths(summary)
 
 
+def _is_positive_int(value: Any) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value > 0
+    )
+
+
+def _validate_target_process_model(
+    target: Mapping[str, Any],
+    label: str,
+    errors: list[str],
+) -> None:
+    target_id = str(target.get("id") or "")
+    process_model = target.get("process_model")
+    if process_model is not None and process_model not in {
+        PROCESS_MODEL_NGINX,
+        PROCESS_MODEL_SINGLE_GO,
+    }:
+        errors.append(
+            f"{label}.process_model must be one of "
+            f"{PROCESS_MODEL_NGINX}, {PROCESS_MODEL_SINGLE_GO}"
+        )
+        return
+    if target_id == "secvec":
+        if process_model == PROCESS_MODEL_SINGLE_GO:
+            if "worker_processes" in target:
+                errors.append(
+                    f"{label}.worker_processes must be omitted for SecVec"
+                )
+        elif not _is_positive_int(target.get("worker_processes")):
+            errors.append(f"{label}.worker_processes must be positive")
+    else:
+        if process_model == PROCESS_MODEL_SINGLE_GO:
+            errors.append(
+                f"{label}.process_model is invalid for {target_id}"
+            )
+        if not _is_positive_int(target.get("worker_processes")):
+            errors.append(f"{label}.worker_processes must be positive")
+
+
+def _validate_matrix_synthetic_workers(
+    synthetic: Mapping[str, Any],
+    target_ids: list[str],
+    process_models: Mapping[str, str | None],
+    errors: list[str],
+    label: str,
+) -> None:
+    workers = synthetic.get("worker_processes")
+    if not isinstance(workers, dict):
+        errors.append(f"{label}.worker_processes must be an object")
+        return
+    secvec_single = (
+        process_models.get("secvec") == PROCESS_MODEL_SINGLE_GO
+    )
+    for target_id in target_ids:
+        if secvec_single and target_id == "secvec":
+            continue
+        if not _is_positive_int(workers.get(target_id)):
+            errors.append(
+                f"{label}.worker_processes.{target_id} must be positive"
+            )
+    if secvec_single and "secvec" in workers:
+        errors.append(
+            f"{label}.worker_processes.secvec must be omitted for "
+            "single-process SecVec"
+        )
+
+
+def _validate_matrix_synthetic_limitations(
+    limitations: Any,
+    target_ids: list[str],
+    errors: list[str],
+    label: str,
+) -> None:
+    if limitations is None:
+        return
+    if not isinstance(limitations, dict):
+        errors.append(f"{label}.limitations must be an object")
+        return
+    for target_id, item in limitations.items():
+        item_label = f"{label}.limitations.{target_id}"
+        if target_id not in target_ids:
+            errors.append(f"{item_label} refers to an unknown target")
+        if not isinstance(item, dict):
+            errors.append(f"{item_label} must be an object")
+            continue
+        limits = item.get("detection_limits")
+        if not isinstance(limits, dict) or not all(
+            _is_positive_int(value) for value in limits.values()
+        ):
+            errors.append(
+                f"{item_label}.detection_limits must map names to positive integers"
+            )
+        scenarios = item.get("scenarios")
+        if scenarios is not None:
+            if not isinstance(scenarios, dict):
+                errors.append(f"{item_label}.scenarios must be an object")
+            else:
+                for scenario, detail in scenarios.items():
+                    if scenario not in SCENARIO_NAMES:
+                        errors.append(
+                            f"{item_label}.scenarios.{scenario} is unknown"
+                        )
+                        continue
+                    if (
+                        not isinstance(detail, dict)
+                        or detail.get("inspection")
+                        not in {"complete", "incomplete"}
+                    ):
+                        errors.append(
+                            f"{item_label}.scenarios.{scenario}.inspection "
+                            "must be complete or incomplete"
+                        )
+        notes = item.get("notes")
+        if notes is not None and (
+            not isinstance(notes, list)
+            or not all(isinstance(note, str) and note.strip() for note in notes)
+        ):
+            errors.append(
+                f"{item_label}.notes must be an array of non-empty strings"
+            )
+
+
+def _validate_matrix_synthetic_inspection(
+    inspection: Any,
+    target_ids: list[str],
+    errors: list[str],
+    label: str,
+) -> None:
+    if inspection is None:
+        return
+    if not isinstance(inspection, dict):
+        errors.append(f"{label}.inspection must be an object")
+        return
+    for target_id, scenarios in inspection.items():
+        target_label = f"{label}.inspection.{target_id}"
+        if target_id not in target_ids:
+            errors.append(f"{target_label} refers to an unknown target")
+        if not isinstance(scenarios, dict):
+            errors.append(f"{target_label} must be an object")
+            continue
+        for scenario, detail in scenarios.items():
+            scenario_label = f"{target_label}.{scenario}"
+            if scenario not in SCENARIO_NAMES:
+                errors.append(f"{scenario_label} is unknown")
+                continue
+            if not isinstance(detail, dict):
+                errors.append(f"{scenario_label} must be an object")
+                continue
+            if detail.get("status") not in {"complete", "incomplete"}:
+                errors.append(
+                    f"{scenario_label}.status must be complete or incomplete"
+                )
+            for key in (
+                "window_bytes",
+                "overlap_bytes",
+                "stream_limit_bytes",
+                "body_bytes",
+                "windows",
+                "scanned_bytes",
+            ):
+                if key in detail and not _is_positive_int(detail[key]):
+                    errors.append(
+                        f"{scenario_label}.{key} must be a positive integer"
+                    )
+            if "mode" in detail and (
+                not isinstance(detail["mode"], str) or not detail["mode"].strip()
+            ):
+                errors.append(f"{scenario_label}.mode must be a non-empty string")
+            if "note" in detail and (
+                not isinstance(detail["note"], str) or not detail["note"].strip()
+            ):
+                errors.append(f"{scenario_label}.note must be a non-empty string")
+
+
 def validate_matrix_report(summary: Any) -> list[str]:
     errors: list[str] = []
     if not isinstance(summary, dict):
@@ -2092,9 +2381,7 @@ def validate_matrix_report(summary: Any) -> list[str]:
             for key in ("version", "digest"):
                 if not isinstance(target.get(key), str) or not target.get(key):
                     errors.append(f"{label}.{key} is missing")
-            workers = target.get("worker_processes")
-            if not isinstance(workers, int) or isinstance(workers, bool) or workers <= 0:
-                errors.append(f"{label}.worker_processes must be positive")
+            _validate_target_process_model(target, label, errors)
     datasets = summary.get("datasets")
     required_metrics = set(REQUIRED_METRICS)
     raw_expected: dict[str, str] = {}
@@ -2219,7 +2506,7 @@ def validate_matrix_report(summary: Any) -> list[str]:
                                 f"synthetic.scenarios.{scenario}.{target_id} "
                                 "is missing"
                             )
-            for key in ("peak_rss_kib", "worker_processes", "rawResults"):
+            for key in ("peak_rss_kib", "rawResults"):
                 mapping = synthetic.get(key)
                 if not isinstance(mapping, dict) or any(
                     target_id not in mapping for target_id in target_ids
@@ -2227,6 +2514,30 @@ def validate_matrix_report(summary: Any) -> list[str]:
                     errors.append(
                         f"synthetic.{key} must cover every target"
                     )
+            process_models = {
+                str(target.get("id")): target.get("process_model")
+                for target in (targets if isinstance(targets, list) else [])
+                if isinstance(target, dict)
+            }
+            _validate_matrix_synthetic_workers(
+                synthetic,
+                target_ids,
+                process_models,
+                errors,
+                "synthetic",
+            )
+            _validate_matrix_synthetic_limitations(
+                synthetic.get("limitations"),
+                target_ids,
+                errors,
+                "synthetic",
+            )
+            _validate_matrix_synthetic_inspection(
+                synthetic.get("inspection"),
+                target_ids,
+                errors,
+                "synthetic",
+            )
 
     if not isinstance(provenance, dict):
         errors.append("provenance must be an object")
@@ -2372,10 +2683,13 @@ def build_matrix_site_entry(
             "product": target.get("product") or target["id"],
             "version": target["version"],
             "digest": target["digest"],
-            "worker_processes": int(target["worker_processes"]),
             "reused": bool(target.get("reused")),
             "role": _site_target_role(target),
         }
+        if isinstance(target.get("process_model"), str):
+            item["process_model"] = target["process_model"]
+        if target.get("worker_processes") is not None:
+            item["worker_processes"] = int(target["worker_processes"])
         if isinstance(target.get("digest_kind"), str) and target["digest_kind"]:
             item["digest_kind"] = target["digest_kind"]
         if target["id"] == "0waf":
@@ -2454,10 +2768,21 @@ def build_matrix_site_entry(
         "duration": raw_synthetic["duration"],
         "scenarios": raw_synthetic["scenarios"],
         "peak_rss_kib": raw_synthetic["peak_rss_kib"],
-        "worker_processes": raw_synthetic["worker_processes"],
         "rawResults": raw_synthetic["rawResults"],
         "reused": raw_synthetic["reused"],
     }
+    if isinstance(raw_synthetic.get("worker_processes"), Mapping):
+        synthetic_body["worker_processes"] = dict(
+            raw_synthetic["worker_processes"]
+        )
+    if isinstance(raw_synthetic.get("limitations"), Mapping):
+        synthetic_body["limitations"] = dict(
+            raw_synthetic["limitations"]
+        )
+    if isinstance(raw_synthetic.get("inspection"), Mapping):
+        synthetic_body["inspection"] = dict(
+            raw_synthetic["inspection"]
+        )
     if isinstance(raw_synthetic.get("timeout"), str):
         synthetic_body["timeout"] = raw_synthetic["timeout"]
     if isinstance(raw_synthetic.get("notes"), list):
@@ -2471,6 +2796,22 @@ def build_matrix_site_entry(
     provenance_payload: dict[str, Any] = {
         "command": list(provenance.get("command") or []),
     }
+    for source_key, target_key in (
+        ("blazehttp", "blazehttp_concurrency"),
+        ("external_test_sets", "external_concurrency"),
+        ("synthetic", "synthetic_concurrency"),
+    ):
+        section = scenario.get(source_key)
+        if isinstance(section, dict) and isinstance(
+            section.get("concurrency"), int
+        ):
+            provenance_payload[target_key] = section["concurrency"]
+    if isinstance(scenario.get("nginx_workers"), int):
+        provenance_payload["nginx_workers"] = scenario["nginx_workers"]
+    if isinstance(scenario.get("target_process_models"), Mapping):
+        provenance_payload["target_process_models"] = dict(
+            scenario["target_process_models"]
+        )
     if isinstance(pinning, dict):
         pin_payload: dict[str, Any] = {
             "enabled": bool(pinning.get("enabled")),
@@ -2602,12 +2943,7 @@ def validate_matrix_site_index(data: Any) -> list[str]:
                 for key in ("name", "product", "version", "digest"):
                     if not isinstance(target.get(key), str) or not target[key].strip():
                         errors.append(f"{target_label}.{key} is missing")
-                if not isinstance(target.get("worker_processes"), int) or target[
-                    "worker_processes"
-                ] <= 0:
-                    errors.append(
-                        f"{target_label}.worker_processes must be positive"
-                    )
+                _validate_target_process_model(target, target_label, errors)
                 if not isinstance(target.get("reused"), bool):
                     errors.append(f"{target_label}.reused must be a boolean")
                 if target.get("role") not in {
@@ -2693,7 +3029,7 @@ def validate_matrix_site_index(data: Any) -> list[str]:
                             errors.append(
                                 f"{label}.synthetic.scenarios.{scenario}.{target_id} is missing"
                             )
-            for key in ("peak_rss_kib", "worker_processes", "rawResults", "reused"):
+            for key in ("peak_rss_kib", "rawResults", "reused"):
                 mapping = synthetic.get(key)
                 if not isinstance(mapping, dict) or any(
                     target_id not in mapping for target_id in _SITE_TARGET_ORDER
@@ -2701,6 +3037,30 @@ def validate_matrix_site_index(data: Any) -> list[str]:
                     errors.append(
                         f"{label}.synthetic.{key} must cover every target"
                     )
+            process_models = {
+                str(target.get("id")): target.get("process_model")
+                for target in (targets if isinstance(targets, list) else [])
+                if isinstance(target, dict)
+            }
+            _validate_matrix_synthetic_workers(
+                synthetic,
+                target_ids,
+                process_models,
+                errors,
+                f"{label}.synthetic",
+            )
+            _validate_matrix_synthetic_limitations(
+                synthetic.get("limitations"),
+                target_ids,
+                errors,
+                f"{label}.synthetic",
+            )
+            _validate_matrix_synthetic_inspection(
+                synthetic.get("inspection"),
+                target_ids,
+                errors,
+                f"{label}.synthetic",
+            )
             if isinstance(synthetic.get("sha256"), str):
                 body = {
                     key: value
@@ -2875,6 +3235,18 @@ def render_matrix_markdown(summary: Mapping[str, Any]) -> str:
     lines.append(
         "- Datasets: BlazeHTTP v0.3.0, WCP, SecVec wild payload, GoTestWAF, synthetic GET/POST."
     )
+    scenario_config = (
+        summary.get("provenance", {}).get("scenario", {})
+        if isinstance(summary.get("provenance"), dict)
+        else {}
+    )
+    if isinstance(scenario_config, dict):
+        lines.append(
+            "- Execution: "
+            f"{_cell(scenario_config.get('nginx_workers'))} Nginx-family "
+            "worker_processes; SecVec single Go process without a worker "
+            "count."
+        )
     lines.append("")
     environment = (
         summary.get("environment")
@@ -2901,13 +3273,18 @@ def render_matrix_markdown(summary: Mapping[str, Any]) -> str:
     lines.append("## Targets")
     lines.append("")
     lines.append(
-        "| Target | Product | Version | Digest | Workers | Reused |"
+        "| Target | Product | Version | Digest | Execution | Reused |"
     )
     lines.append("| --- | --- | --- | --- | ---: | --- |")
     targets = summary.get("targets") or []
     for target in targets:
         if not isinstance(target, dict):
             continue
+        process_model = target.get("process_model")
+        if process_model == PROCESS_MODEL_SINGLE_GO:
+            execution = "single Go process"
+        else:
+            execution = _cell(target.get("worker_processes"))
         lines.append(
             "| "
             + " | ".join(
@@ -2916,7 +3293,7 @@ def render_matrix_markdown(summary: Mapping[str, Any]) -> str:
                     _cell(target.get("product")),
                     _cell(target.get("version")),
                     _cell(target.get("digest")),
-                    _cell(target.get("worker_processes")),
+                    execution,
                     "yes" if target.get("reused") else "no",
                 ]
             )
@@ -3023,27 +3400,98 @@ def render_matrix_markdown(summary: Mapping[str, Any]) -> str:
             lines.append("")
         lines.append("### Synthetic peak RSS (KiB)")
         lines.append("")
-        lines.append("| Target | Peak RSS KiB | Workers |")
+        lines.append("| Target | Peak RSS KiB | Execution |")
         lines.append("| --- | ---: | ---: |")
         peak = (
             synthetic.get("peak_rss_kib")
             if isinstance(synthetic.get("peak_rss_kib"), dict)
             else {}
         )
-        workers = (
-            synthetic.get("worker_processes")
-            if isinstance(synthetic.get("worker_processes"), dict)
-            else {}
-        )
         for target in targets:
             if not isinstance(target, dict):
                 continue
             target_id = str(target.get("id") or "")
+            if target.get("process_model") == PROCESS_MODEL_SINGLE_GO:
+                execution = "single Go process"
+            else:
+                execution = _cell(
+                    (
+                        synthetic.get("worker_processes")
+                        if isinstance(synthetic.get("worker_processes"), dict)
+                        else {}
+                    ).get(target_id)
+                )
             lines.append(
                 f"| {_cell(target_id)} | {_cell(peak.get(target_id))} | "
-                f"{_cell(workers.get(target_id))} |"
+                f"{execution} |"
             )
         lines.append("")
+        limitations = synthetic.get("limitations")
+        if isinstance(limitations, dict) and limitations:
+            lines.append("### Synthetic inspection limits")
+            lines.append("")
+            for target_id, detail in limitations.items():
+                if not isinstance(detail, dict):
+                    continue
+                limits = detail.get("detection_limits")
+                if isinstance(limits, dict):
+                    lines.append(
+                        f"- {_cell(target_id)} limits: "
+                        + ", ".join(
+                            f"{_cell(key)}={_cell(value)}"
+                            for key, value in sorted(limits.items())
+                        )
+                    )
+                scenario_limits = detail.get("scenarios")
+                if isinstance(scenario_limits, dict):
+                    for scenario, scenario_detail in scenario_limits.items():
+                        if not isinstance(scenario_detail, dict):
+                            continue
+                        if scenario_detail.get("inspection") != "incomplete":
+                            continue
+                        lines.append(
+                            f"- {_cell(target_id)} / {_cell(scenario)}: "
+                            "incomplete"
+                            + (
+                                f" ({_cell(scenario_detail.get('reason'))})"
+                                if scenario_detail.get("reason")
+                                else ""
+                            )
+                            + (
+                                f" — {_cell(scenario_detail.get('note'))}"
+                                if scenario_detail.get("note")
+                                else ""
+                            )
+                        )
+            lines.append("")
+        inspection = synthetic.get("inspection")
+        if isinstance(inspection, dict) and inspection:
+            lines.append("### Synthetic inspection coverage")
+            lines.append("")
+            for target_id, scenarios in inspection.items():
+                if not isinstance(scenarios, dict):
+                    continue
+                for scenario, detail in scenarios.items():
+                    if not isinstance(detail, dict):
+                        continue
+                    fields = [
+                        f"{key}={_cell(detail.get(key))}"
+                        for key in (
+                            "mode",
+                            "window_bytes",
+                            "overlap_bytes",
+                            "stream_limit_bytes",
+                            "windows",
+                            "scanned_bytes",
+                        )
+                        if detail.get(key) is not None
+                    ]
+                    lines.append(
+                        f"- {_cell(target_id)} / {_cell(scenario)}: "
+                        f"{_cell(detail.get('status'))}"
+                        + (": " + ", ".join(fields) if fields else "")
+                    )
+            lines.append("")
     provenance = (
         summary.get("provenance")
         if isinstance(summary.get("provenance"), dict)
@@ -3294,7 +3742,6 @@ def run_matrix(
         if "secvec" in settings.targets:
             secvec_build = build_secvec_server(
                 tmp / "secvec-build",
-                workers=settings.nginx_workers,
                 block_mode=settings.secvec_block_mode,
                 max_request_bytes=settings.secvec_max_request_bytes,
                 env=settings.env,

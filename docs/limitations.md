@@ -129,9 +129,15 @@
   harness policy rather than a vendor-recommended production threshold;
   `would_block` is available for the stricter shadow policy. Reviews are not
   counted as blocks.
-- SecVec's 8-thread configuration is 8 `HTTPWorker` lanes with
-  `GOMAXPROCS=8`, not 8 independent OS processes; Go may use additional
-  runtime/syscall threads. SecVec RSS is measured from `/proc/<pid>/status`
+- SecVec is a single Go process and does not use Nginx `worker_processes`.
+  Under 12-core pinning the Go runtime observes the affinity and reports
+  `GOMAXPROCS=12`; Go may use additional runtime/syscall threads. SecVec
+  reports no worker count. SecVec v0.4.2's default detector admits at most
+  128 KiB of field payload and 128 KiB of decoded data per request. A 1 MiB
+  single form field is omitted, marked `Review/Incomplete` with
+  `HTTPPayloadLimit`, and does not set native `Alert` in `alert` mode, so a
+  1 MiB POST throughput result is not full-body detection. SecVec RSS is
+  measured from `/proc/<pid>/status`
   (`VmRSS`), whereas containerized WAFs use Docker `MemUsage`. Requests over
   the default 16 MiB limit return 413 before scanning. The proxy mirrors the
   Nginx benchmark header limits (64 KiB request line/header line, 256 KiB

@@ -40,7 +40,7 @@ class SettingsTests(unittest.TestCase):
         defaults = bench_performance.parse_settings({})
         self.assertEqual(defaults.duration, "3s")
         self.assertEqual(defaults.concurrency, 8)
-        self.assertEqual(defaults.nginx_workers, 8)
+        self.assertEqual(defaults.nginx_workers, 12)
         self.assertEqual(defaults.timeout, "60s")
         self.assertEqual(defaults.pack_load_runs, 3)
         self.assertEqual(defaults.body_16m_requests, 1)
@@ -91,7 +91,7 @@ class SettingsTests(unittest.TestCase):
     def test_blazehttp_defaults_and_overrides(self) -> None:
         defaults = bench_blazehttp.parse_settings({})
         self.assertIsNone(defaults.corpus_dir)
-        self.assertEqual(defaults.nginx_workers, 8)
+        self.assertEqual(defaults.nginx_workers, 12)
         self.assertEqual(defaults.client_concurrency, 64)
         self.assertEqual(defaults.runs, 2)
         self.assertEqual(defaults.warmup_runs, 1)

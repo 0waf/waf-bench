@@ -25,14 +25,19 @@ SECVEC_MODULE_SUM = "h1:oXLsdbZUTj7M7W+FBcXomDUbOJCiIdqokbMkm/nutlk="
 SECVEC_MODULE_GOMOD_SUM = "h1:rXk1i7K1uxsaNLZ24dVWIt0q7KHcm9bYFH+iJwNaXHY="
 SECVEC_SERVER_TEMPLATE = TOOLS_DIR / "secvec_http_server.go.tmpl"
 SECVEC_TARGET_ID = "secvec"
-DEFAULT_SECVEC_WORKERS = 8
-MAX_SECVEC_WORKERS = 256
 DEFAULT_SECVEC_MAX_REQUEST_BYTES = 16 << 20
 MIN_SECVEC_MAX_REQUEST_BYTES = 1 << 10
 MAX_SECVEC_MAX_REQUEST_BYTES = 128 << 20
 SECVEC_MAX_REQUEST_LINE_BYTES = 64 << 10
 SECVEC_MAX_HEADER_LINE_BYTES = 64 << 10
 SECVEC_MAX_HEADER_BYTES = 4 * 64 << 10
+SECVEC_DETECTION_LIMITS = {
+    "max_regions": 8192,
+    "max_payload_bytes": 128 << 10,
+    "max_decode_bytes": 128 << 10,
+    "min_k": 2,
+    "max_k": 32,
+}
 SECVEC_BLOCK_MODES = ("alert", "would_block")
 DEFAULT_SECVEC_BLOCK_MODE = "alert"
 
@@ -81,16 +86,9 @@ class SecVecBuild:
 
 def validate_secvec_options(
     *,
-    workers: int,
     block_mode: str,
     max_request_bytes: int,
 ) -> None:
-    if workers <= 0:
-        raise UsageError("SecVec workers must be positive")
-    if workers > MAX_SECVEC_WORKERS:
-        raise UsageError(
-            f"SecVec workers must not exceed {MAX_SECVEC_WORKERS}"
-        )
     if block_mode not in SECVEC_BLOCK_MODES:
         raise UsageError(
             "--secvec-block-mode must be one of "
@@ -160,7 +158,6 @@ def verify_module_download(payload: Mapping[str, Any]) -> dict[str, Any]:
 def verify_secvec_metadata(
     metadata: Mapping[str, Any],
     *,
-    workers: int,
     block_mode: str,
     max_request_bytes: int,
 ) -> None:
@@ -176,11 +173,19 @@ def verify_secvec_metadata(
         )
     if metadata.get("representation") != "HTTPWire1":
         raise PerfFailure("SecVec binary does not use HTTPWire1 representation")
-    if metadata.get("workers") != workers or metadata.get("gomaxprocs") != workers:
+    if "workers" in metadata:
         raise PerfFailure(
-            "SecVec worker verification failed: "
-            f"workers={metadata.get('workers')!r}, "
-            f"gomaxprocs={metadata.get('gomaxprocs')!r}, expected {workers}"
+            "SecVec metadata must not report a worker count: "
+            f"workers={metadata.get('workers')!r}"
+        )
+    gomaxprocs = metadata.get("gomaxprocs")
+    if (
+        not isinstance(gomaxprocs, int)
+        or isinstance(gomaxprocs, bool)
+        or gomaxprocs <= 0
+    ):
+        raise PerfFailure(
+            f"SecVec runtime GOMAXPROCS is invalid: {gomaxprocs!r}"
         )
     if metadata.get("block_mode") != block_mode:
         raise PerfFailure(
@@ -200,6 +205,15 @@ def verify_secvec_metadata(
             raise PerfFailure(
                 f"SecVec {key} mismatch: "
                 f"{metadata.get(key)!r}, expected {expected}"
+            )
+    detection_limits = metadata.get("detection_limits")
+    if not isinstance(detection_limits, dict):
+        raise PerfFailure("SecVec binary did not report detection limits")
+    for key, expected in SECVEC_DETECTION_LIMITS.items():
+        if detection_limits.get(key) != expected:
+            raise PerfFailure(
+                f"SecVec detection limit {key} mismatch: "
+                f"{detection_limits.get(key)!r}, expected {expected}"
             )
     models = metadata.get("model_sha256")
     if not isinstance(models, dict):
@@ -235,13 +249,11 @@ def _write_build_files(build_dir: Path) -> None:
 def build_secvec_server(
     work_dir: Path,
     *,
-    workers: int = DEFAULT_SECVEC_WORKERS,
     block_mode: str = DEFAULT_SECVEC_BLOCK_MODE,
     max_request_bytes: int = DEFAULT_SECVEC_MAX_REQUEST_BYTES,
     env: Mapping[str, str] | None = None,
 ) -> SecVecBuild:
     validate_secvec_options(
-        workers=workers,
         block_mode=block_mode,
         max_request_bytes=max_request_bytes,
     )
@@ -304,8 +316,6 @@ def build_secvec_server(
         [
             str(binary),
             "-metadata",
-            "-workers",
-            str(workers),
             "-block-mode",
             block_mode,
             "-max-request-bytes",
@@ -325,7 +335,6 @@ def build_secvec_server(
     )
     verify_secvec_metadata(
         metadata,
-        workers=workers,
         block_mode=block_mode,
         max_request_bytes=max_request_bytes,
     )
@@ -379,9 +388,43 @@ def build_secvec_server(
             "max_request_bytes": max_request_bytes,
             "max_request_bytes_status": 413,
         },
-        "worker": {
-            "count": workers,
-            "kind": "Go HTTPWorker lanes with shared immutable HTTPPlan",
+        "detection": {
+            "limits": dict(metadata["detection_limits"]),
+            "oversized_field_behavior": (
+                "fields beyond the admitted byte budget are omitted; "
+                "HTTPPayloadLimit marks the scan Review/Incomplete and "
+                "native Alert is not set in alert mode"
+            ),
+            "scenarios": {
+                "body_4k_allow": {"inspection": "complete"},
+                "body_64k_allow": {"inspection": "complete"},
+                "body_1m_allow": {
+                    "inspection": "incomplete",
+                    "reason": "payload_limit",
+                    "admitted_bytes": SECVEC_DETECTION_LIMITS[
+                        "max_payload_bytes"
+                    ],
+                    "note": (
+                        "SecVec v0.4.2 admits at most 128 KiB of field "
+                        "payload per request by default. The 1 MiB single "
+                        "form field is omitted and marked Review/Incomplete "
+                        "(HTTPPayloadLimit) without setting DetectionResult."
+                        "Alert in alert mode, so throughput measures "
+                        "forwarding an uninspected body."
+                    ),
+                },
+            },
+            "notes": [
+                "SecVec v0.4.2 admits at most 128 KiB of field payload "
+                "(sum of admitted fields) and 128 KiB of decoded data per "
+                "request by default.",
+                "A 1 MiB single form field is omitted rather than fully "
+                "scanned; 1 MiB POST throughput is not full-body inspection.",
+            ],
+        },
+        "process": {
+            "model": "single-go-process",
+            "runtime": "go",
             "gomaxprocs": metadata["gomaxprocs"],
             "plan_version": metadata["plan_version"],
             "model_sha256": models,
@@ -396,13 +439,23 @@ def build_secvec_server(
             f"embedded-model:review={models['review']}",
             f"binary:sha256={binary_sha}",
             (
-                f"workers={workers},gomaxprocs={metadata['gomaxprocs']},"
+                "detection-limits:"
+                f"max_payload_bytes={metadata['detection_limits']['max_payload_bytes']},"
+                f"max_decode_bytes={metadata['detection_limits']['max_decode_bytes']},"
+                f"max_regions={metadata['detection_limits']['max_regions']},"
+                f"min_k={metadata['detection_limits']['min_k']},"
+                f"max_k={metadata['detection_limits']['max_k']}"
+            ),
+            (
+                f"single-go-process,gomaxprocs={metadata['gomaxprocs']},"
                 f"representation=HTTPWire1,block_mode={block_mode}"
             ),
         ],
         "missing_evidence": [],
         "notes": [
             "SecVec is a supplementary test target and is not part of the complete four-target BlazeHTTP report gate.",
+            "SecVec is a single Go process and has no worker_processes or worker-count setting; GOMAXPROCS reflects the CPUs available to the pinned process.",
+            "SecVec v0.4.2's default detection limit admits 128 KiB of field payload and 128 KiB of decoded data per request; the 1 MiB synthetic POST field is omitted and marked Review/Incomplete (HTTPPayloadLimit) without setting native Alert in alert mode.",
             "The target accepts real HTTP/1.1 TCP connections, scans each complete raw request with SecVec HTTPWorker, returns HTTP 403 on the configured decision, and proxies allowed requests to the same disposable upstream as the other targets.",
             "The Go module and embedded models are fetched or read from the local Go module cache at run time; no SecVec source, model data, corpus, or binary is committed to waf-bench.",
         ],
@@ -432,7 +485,6 @@ class RunningSecVecTarget:
         *,
         upstream_bin: Path,
         work_dir: Path,
-        workers: int,
         block_mode: str,
         max_request_bytes: int,
         target_cpus: tuple[int, ...] = (),
@@ -442,14 +494,12 @@ class RunningSecVecTarget:
         ready_timeout: float = 120.0,
     ) -> None:
         validate_secvec_options(
-            workers=workers,
             block_mode=block_mode,
             max_request_bytes=max_request_bytes,
         )
         self.build = build
         self.upstream_bin = Path(upstream_bin)
         self.work_dir = Path(work_dir)
-        self.workers = workers
         self.block_mode = block_mode
         self.max_request_bytes = max_request_bytes
         self.target_cpus = tuple(target_cpus)
@@ -469,8 +519,7 @@ class RunningSecVecTarget:
         self.resolution: dict[str, Any] = copy.deepcopy(build.resolution)
         self.rss_containers: list[str] = []
         self.rss_pids: list[int] = []
-        self.worker_processes = workers
-        self.worker_kind = "go_http_worker_lanes"
+        self.process_model = "single-go-process"
         self.base_url = f"http://127.0.0.1:{self.target_port}"
         self.observed_metadata: dict[str, Any] = {}
         self.pin_evidence: dict[str, Any] = {}
@@ -515,8 +564,6 @@ class RunningSecVecTarget:
                 f"127.0.0.1:{self.target_port}",
                 "-upstream",
                 f"127.0.0.1:{self.upstream_port}",
-                "-workers",
-                str(self.workers),
                 "-block-mode",
                 self.block_mode,
                 "-max-request-bytes",
@@ -547,10 +594,15 @@ class RunningSecVecTarget:
             ready = self._wait_ready()
             verify_secvec_metadata(
                 ready,
-                workers=self.workers,
                 block_mode=self.block_mode,
                 max_request_bytes=self.max_request_bytes,
             )
+            if self.target_cpus and ready["gomaxprocs"] != len(self.target_cpus):
+                raise PerfFailure(
+                    "SecVec runtime GOMAXPROCS does not match the pinned "
+                    f"target core count: gomaxprocs={ready['gomaxprocs']}, "
+                    f"target_cpus={len(self.target_cpus)}"
+                )
             expected_models = self.build.metadata.get("model_sha256")
             if ready.get("model_sha256") != expected_models:
                 raise PerfFailure(
@@ -558,10 +610,9 @@ class RunningSecVecTarget:
                 )
             self.observed_metadata = ready
             self.rss_pids = [self.process.pid]
-            self.resolution["worker"]["count"] = self.workers
-            self.resolution["worker"]["gomaxprocs"] = ready["gomaxprocs"]
-            self.resolution["worker"]["model_sha256"] = ready["model_sha256"]
-            self.resolution["worker"]["observed"] = True
+            self.resolution["process"]["gomaxprocs"] = ready["gomaxprocs"]
+            self.resolution["process"]["model_sha256"] = ready["model_sha256"]
+            self.resolution["process"]["observed"] = True
             if self.target_cpus:
                 self.pin_evidence["target"] = verify_pid_affinity(
                     self.process.pid,
@@ -569,7 +620,7 @@ class RunningSecVecTarget:
                     label="secvec target",
                     require_exact=True,
                 )
-                self.resolution["worker"]["target_cpus"] = list(
+                self.resolution["process"]["target_cpus"] = list(
                     self.target_cpus
                 )
             if self.client_cpus:

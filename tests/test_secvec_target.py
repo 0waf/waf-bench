@@ -16,6 +16,7 @@ from harness import secvec_target, suite as suite_module
 from harness import test_sets
 from harness.errors import PerfFailure, UsageError
 from harness.secvec_target import (
+    SECVEC_DETECTION_LIMITS,
     SECVEC_MODULE,
     SECVEC_MODULE_GOMOD_SUM,
     SECVEC_MODULE_SUM,
@@ -32,7 +33,7 @@ from harness.secvec_target import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-WORKERS = 8
+GOMAXPROCS = 8
 MAX_REQUEST_BYTES = 16 << 20
 
 
@@ -46,14 +47,14 @@ def valid_metadata(**overrides: object) -> dict[str, object]:
         "representation": "HTTPWire1",
         "plan_version": 1,
         "block_mode": "alert",
-        "workers": WORKERS,
-        "gomaxprocs": WORKERS,
+        "gomaxprocs": GOMAXPROCS,
         "max_request_bytes": MAX_REQUEST_BYTES,
         "max_request_line_bytes": 64 << 10,
         "max_header_line_bytes": 64 << 10,
         "max_header_bytes": 4 * (64 << 10),
         "idle_timeout": "5m0s",
         "upstream_timeout": "30s",
+        "detection_limits": dict(SECVEC_DETECTION_LIMITS),
         "model_sha256": {
             "ranker": "1" * 64,
             "request": "2" * 64,
@@ -83,12 +84,21 @@ def fake_build(root: Path) -> SecVecBuild:
             "latest": False,
             "resolved_at": "2026-01-01T00:00:00Z",
         },
-        "worker": {
-            "count": WORKERS,
-            "kind": "Go HTTPWorker lanes with shared immutable HTTPPlan",
-            "gomaxprocs": WORKERS,
+        "process": {
+            "model": "single-go-process",
+            "runtime": "go",
+            "gomaxprocs": GOMAXPROCS,
             "plan_version": 1,
             "model_sha256": metadata["model_sha256"],
+        },
+        "detection": {
+            "limits": dict(SECVEC_DETECTION_LIMITS),
+            "scenarios": {
+                "body_1m_allow": {
+                    "inspection": "incomplete",
+                    "reason": "payload_limit",
+                }
+            },
         },
         "missing_evidence": [],
     }
@@ -125,23 +135,17 @@ class SecVecPinsTests(unittest.TestCase):
 
     def test_validate_options(self) -> None:
         validate_secvec_options(
-            workers=WORKERS,
             block_mode="alert",
             max_request_bytes=MAX_REQUEST_BYTES,
         )
         with self.assertRaises(UsageError):
             validate_secvec_options(
-                workers=0, block_mode="alert", max_request_bytes=MAX_REQUEST_BYTES
-            )
-        with self.assertRaises(UsageError):
-            validate_secvec_options(
-                workers=WORKERS,
                 block_mode="review",
                 max_request_bytes=MAX_REQUEST_BYTES,
             )
         with self.assertRaises(UsageError):
             validate_secvec_options(
-                workers=WORKERS, block_mode="alert", max_request_bytes=512
+                block_mode="alert", max_request_bytes=512
             )
 
     def test_module_download_checksum_verification(self) -> None:
@@ -161,18 +165,23 @@ class SecVecPinsTests(unittest.TestCase):
         with self.assertRaises(PerfFailure):
             verify_module_download(bad)
 
-    def test_metadata_verification_rejects_unfair_worker_counts(self) -> None:
+    def test_metadata_verification_rejects_workers_and_bad_limits(self) -> None:
         verify_secvec_metadata(
             valid_metadata(),
-            workers=WORKERS,
             block_mode="alert",
             max_request_bytes=MAX_REQUEST_BYTES,
         )
-        bad_workers = valid_metadata(workers=7, gomaxprocs=7)
+        bad_workers = valid_metadata(workers=8)
         with self.assertRaises(PerfFailure):
             verify_secvec_metadata(
                 bad_workers,
-                workers=WORKERS,
+                block_mode="alert",
+                max_request_bytes=MAX_REQUEST_BYTES,
+            )
+        bad_gomaxprocs = valid_metadata(gomaxprocs=0)
+        with self.assertRaises(PerfFailure):
+            verify_secvec_metadata(
+                bad_gomaxprocs,
                 block_mode="alert",
                 max_request_bytes=MAX_REQUEST_BYTES,
             )
@@ -181,7 +190,18 @@ class SecVecPinsTests(unittest.TestCase):
         with self.assertRaises(PerfFailure):
             verify_secvec_metadata(
                 bad_models,
-                workers=WORKERS,
+                block_mode="alert",
+                max_request_bytes=MAX_REQUEST_BYTES,
+            )
+        bad_limits = valid_metadata(
+            detection_limits={
+                **SECVEC_DETECTION_LIMITS,
+                "max_payload_bytes": 10 << 20,
+            }
+        )
+        with self.assertRaises(PerfFailure):
+            verify_secvec_metadata(
+                bad_limits,
                 block_mode="alert",
                 max_request_bytes=MAX_REQUEST_BYTES,
             )
@@ -238,7 +258,6 @@ class SecVecBuildTests(unittest.TestCase):
             ):
                 build = build_secvec_server(
                     root / "build",
-                    workers=WORKERS,
                     block_mode="alert",
                     max_request_bytes=MAX_REQUEST_BYTES,
                     env={"PATH": "/usr/bin"},
@@ -248,8 +267,24 @@ class SecVecBuildTests(unittest.TestCase):
                 hashlib.sha256(b"compiled-secvec-server").hexdigest(),
             )
             self.assertEqual(build.resolution["version"], SECVEC_VERSION)
-            self.assertEqual(build.resolution["worker"]["count"], WORKERS)
-            self.assertEqual(build.resolution["worker"]["gomaxprocs"], WORKERS)
+            self.assertNotIn("worker", build.resolution)
+            self.assertEqual(
+                build.resolution["process"]["model"], "single-go-process"
+            )
+            self.assertEqual(
+                build.resolution["process"]["gomaxprocs"], GOMAXPROCS
+            )
+            self.assertNotIn("workers", build.metadata)
+            self.assertEqual(
+                build.resolution["detection"]["limits"]["max_payload_bytes"],
+                128 << 10,
+            )
+            self.assertEqual(
+                build.resolution["detection"]["scenarios"]["body_1m_allow"][
+                    "inspection"
+                ],
+                "incomplete",
+            )
             self.assertTrue(
                 build.resolution["transport"]["inspection_input"].startswith(
                     "complete raw request"
@@ -311,22 +346,24 @@ class RunningSecVecTargetTests(unittest.TestCase):
                     build,
                     upstream_bin=root / "upstream",
                     work_dir=root / "run",
-                    workers=WORKERS,
                     block_mode="alert",
                     max_request_bytes=MAX_REQUEST_BYTES,
                     target_port=18081,
                     upstream_port=18082,
                 ) as running:
-                    self.assertEqual(running.worker_processes, WORKERS)
-                    self.assertEqual(running.rss_pids, [FakeProcess.instances[1].pid])
-                    self.assertTrue(running.resolution["worker"]["observed"])
+                    self.assertFalse(hasattr(running, "worker_processes"))
                     self.assertEqual(
-                        running.resolution["worker"]["gomaxprocs"], WORKERS
+                        running.process_model, "single-go-process"
+                    )
+                    self.assertEqual(running.rss_pids, [FakeProcess.instances[1].pid])
+                    self.assertTrue(running.resolution["process"]["observed"])
+                    self.assertEqual(
+                        running.resolution["process"]["gomaxprocs"], GOMAXPROCS
                     )
             self.assertTrue(all(item.stopped for item in FakeProcess.instances))
             self.assertEqual(len(FakeProcess.instances), 2)
 
-    def test_invalid_ready_workers_fail_and_clean_up(self) -> None:
+    def test_invalid_ready_metadata_fails_and_cleans_up(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             build = fake_build(root)
@@ -359,7 +396,6 @@ class RunningSecVecTargetTests(unittest.TestCase):
                         build,
                         upstream_bin=root / "upstream",
                         work_dir=root / "run",
-                        workers=WORKERS,
                         block_mode="alert",
                         max_request_bytes=MAX_REQUEST_BYTES,
                         target_port=18081,
@@ -393,7 +429,6 @@ class SecVecHttpEndToEndTests(unittest.TestCase):
             root = Path(tmp)
             build = build_secvec_server(
                 root / "build",
-                workers=WORKERS,
                 block_mode="alert",
                 max_request_bytes=MAX_REQUEST_BYTES,
             )
@@ -416,15 +451,12 @@ class SecVecHttpEndToEndTests(unittest.TestCase):
                 build,
                 upstream_bin=upstream_bin,
                 work_dir=root / "run",
-                workers=WORKERS,
                 block_mode="alert",
                 max_request_bytes=MAX_REQUEST_BYTES,
             ) as running:
-                self.assertEqual(
-                    running.observed_metadata["workers"], WORKERS
-                )
-                self.assertEqual(
-                    running.observed_metadata["gomaxprocs"], WORKERS
+                self.assertNotIn("workers", running.observed_metadata)
+                self.assertGreater(
+                    running.observed_metadata["gomaxprocs"], 0
                 )
                 with socket.create_connection(
                     ("127.0.0.1", running.target_port), timeout=5

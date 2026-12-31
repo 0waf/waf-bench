@@ -31,7 +31,6 @@ import (
 )
 
 const (
-	defaultWorkers            = 8
 	defaultMaxRequestBytes    = 16 << 20
 	defaultIdleTimeout        = 5 * time.Minute
 	defaultUpstreamTimeout    = 30 * time.Second
@@ -42,9 +41,9 @@ const (
 	maxChunkLineBytes         = 4 << 10
 	minRequestBytes           = 1 << 10
 	maxConfiguredBytes        = 128 << 20
-	maxWorkerLanes            = 256
-	maxConnectionsPerWorker   = 4
-	minConnections            = 256
+	maxConnections            = 256
+	minInspectionLanes        = 16
+	maxInspectionLanes        = 256
 )
 
 var (
@@ -65,7 +64,6 @@ var (
 type config struct {
 	listen          string
 	upstream        string
-	workers         int
 	maxRequestBytes int64
 	idleTimeout     time.Duration
 	upstreamTimeout time.Duration
@@ -81,27 +79,35 @@ type modelDigests struct {
 	Review  string `json:"review"`
 }
 
+type detectionLimits struct {
+	MaxRegions     int `json:"max_regions"`
+	MaxPayloadBytes int `json:"max_payload_bytes"`
+	MaxDecodeBytes int `json:"max_decode_bytes"`
+	MinK           int `json:"min_k"`
+	MaxK           int `json:"max_k"`
+}
+
 type serverMetadata struct {
-	Tool                string       `json:"tool"`
-	ServerVersion       string       `json:"server_version"`
-	SecvecVersion       string       `json:"secvec_version"`
-	Revision            string       `json:"revision"`
-	Module              string       `json:"module"`
-	Representation      string       `json:"representation"`
-	PlanVersion         uint64       `json:"plan_version"`
-	BlockMode           string       `json:"block_mode"`
-	Workers             int          `json:"workers"`
-	GOMAXPROCS          int          `json:"gomaxprocs"`
-	MaxRequestBytes     int64        `json:"max_request_bytes"`
-	MaxRequestLineBytes int          `json:"max_request_line_bytes"`
-	MaxHeaderLineBytes  int          `json:"max_header_line_bytes"`
-	MaxHeaderBytes      int          `json:"max_header_bytes"`
-	IdleTimeout         string       `json:"idle_timeout"`
-	UpstreamTimeout     string       `json:"upstream_timeout"`
-	Pid                 int          `json:"pid,omitempty"`
-	Listen              string       `json:"listen,omitempty"`
-	Upstream            string       `json:"upstream,omitempty"`
-	Models              modelDigests `json:"model_sha256"`
+	Tool                string          `json:"tool"`
+	ServerVersion       string          `json:"server_version"`
+	SecvecVersion       string          `json:"secvec_version"`
+	Revision            string          `json:"revision"`
+	Module              string          `json:"module"`
+	Representation      string          `json:"representation"`
+	PlanVersion         uint64          `json:"plan_version"`
+	BlockMode           string          `json:"block_mode"`
+	GOMAXPROCS          int             `json:"gomaxprocs"`
+	MaxRequestBytes     int64           `json:"max_request_bytes"`
+	MaxRequestLineBytes int             `json:"max_request_line_bytes"`
+	MaxHeaderLineBytes  int             `json:"max_header_line_bytes"`
+	MaxHeaderBytes      int             `json:"max_header_bytes"`
+	IdleTimeout         string          `json:"idle_timeout"`
+	UpstreamTimeout     string          `json:"upstream_timeout"`
+	Pid                 int             `json:"pid,omitempty"`
+	Listen              string          `json:"listen,omitempty"`
+	Upstream            string          `json:"upstream,omitempty"`
+	Models              modelDigests    `json:"model_sha256"`
+	DetectionLimits     detectionLimits `json:"detection_limits"`
 }
 
 type rawRequest struct {
@@ -129,6 +135,7 @@ type workerLane struct {
 type server struct {
 	cfg     config
 	plan    *secvec.HTTPPlan
+	laneCount int
 	lanes   chan *workerLane
 	active  sync.Map
 	wg      sync.WaitGroup
@@ -153,7 +160,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "secvec-http: %v\n", err)
 		os.Exit(2)
 	}
-	runtime.GOMAXPROCS(cfg.workers)
 	detector, plan, err := newPlan(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "secvec-http: initialize detector: %v\n", err)
@@ -168,13 +174,15 @@ func main() {
 		}
 		return
 	}
+	laneCount := inspectionLaneCount()
 	srv := &server{
-		cfg:   cfg,
-		plan:  plan,
-		lanes: make(chan *workerLane, cfg.workers),
-		slots: make(chan struct{}, max(minConnections, cfg.workers*maxConnectionsPerWorker)),
+		cfg:       cfg,
+		plan:      plan,
+		laneCount: laneCount,
+		lanes:     make(chan *workerLane, laneCount),
+		slots:     make(chan struct{}, maxConnections),
 	}
-	for i := 0; i < cfg.workers; i++ {
+	for i := 0; i < laneCount; i++ {
 		srv.lanes <- &workerLane{}
 	}
 	if err := srv.warmLanes(); err != nil {
@@ -187,13 +195,23 @@ func main() {
 	}
 }
 
+func inspectionLaneCount() int {
+	count := runtime.GOMAXPROCS(0) * 2
+	if count < minInspectionLanes {
+		count = minInspectionLanes
+	}
+	if count > maxInspectionLanes {
+		count = maxInspectionLanes
+	}
+	return count
+}
+
 func parseFlags() (config, error) {
 	var cfg config
 	fs := flag.NewFlagSet("waf-bench-secvec-http", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.StringVar(&cfg.listen, "listen", "", "loopback listen address host:port")
 	fs.StringVar(&cfg.upstream, "upstream", "", "loopback disposable upstream host:port")
-	fs.IntVar(&cfg.workers, "workers", defaultWorkers, "HTTP detection worker lanes and GOMAXPROCS")
 	fs.Int64Var(&cfg.maxRequestBytes, "max-request-bytes", defaultMaxRequestBytes, "maximum complete request bytes")
 	fs.DurationVar(&cfg.idleTimeout, "idle-timeout", defaultIdleTimeout, "idle keep-alive timeout")
 	fs.DurationVar(&cfg.upstreamTimeout, "upstream-timeout", defaultUpstreamTimeout, "per-request upstream timeout")
@@ -205,9 +223,6 @@ func parseFlags() (config, error) {
 	}
 	if fs.NArg() != 0 {
 		return config{}, fmt.Errorf("unexpected arguments: %v", fs.Args())
-	}
-	if cfg.workers <= 0 || cfg.workers > maxWorkerLanes {
-		return config{}, fmt.Errorf("workers must be between 1 and %d", maxWorkerLanes)
 	}
 	if cfg.maxRequestBytes < minRequestBytes || cfg.maxRequestBytes > maxConfiguredBytes {
 		return config{}, fmt.Errorf(
@@ -280,6 +295,7 @@ func newPlan(cfg config) (*secvec.HTTPDetector, *secvec.HTTPPlan, error) {
 
 func buildMetadata(cfg config) serverMetadata {
 	ranker, request, value, review := secvec.EmbeddedHTTPModelHashes()
+	screen, _ := secvec.DefaultHTTPScreenConfig()
 	return serverMetadata{
 		Tool:                "waf-bench-secvec-http",
 		ServerVersion:       builtServerVersion,
@@ -289,7 +305,6 @@ func buildMetadata(cfg config) serverMetadata {
 		Representation:      "HTTPWire1",
 		PlanVersion:         1,
 		BlockMode:           cfg.blockMode,
-		Workers:             cfg.workers,
 		GOMAXPROCS:          runtime.GOMAXPROCS(0),
 		MaxRequestBytes:     cfg.maxRequestBytes,
 		MaxRequestLineBytes: maxRequestLineBytes,
@@ -302,6 +317,13 @@ func buildMetadata(cfg config) serverMetadata {
 			Request: hex.EncodeToString(request[:]),
 			Value:   hex.EncodeToString(value[:]),
 			Review:  hex.EncodeToString(review[:]),
+		},
+		DetectionLimits: detectionLimits{
+			MaxRegions:     screen.Limits.MaxRegions,
+			MaxPayloadBytes: screen.Limits.MaxBytes,
+			MaxDecodeBytes: screen.MaxDecodeBytes,
+			MinK:           screen.Selection.MinK,
+			MaxK:           screen.Selection.MaxK,
 		},
 	}
 }
@@ -362,7 +384,7 @@ func (s *server) serve() error {
 		}
 	}
 	s.wg.Wait()
-	for i := 0; i < s.cfg.workers; i++ {
+	for i := 0; i < s.laneCount; i++ {
 		lane := <-s.lanes
 		_ = lane.worker.Close()
 	}
@@ -385,7 +407,7 @@ func (s *server) serve() error {
 
 func (s *server) warmLanes() error {
 	warmRequest := []byte("GET / HTTP/1.1\r\nHost: waf-bench.invalid\r\n\r\n")
-	for index := 0; index < s.cfg.workers; index++ {
+	for index := 0; index < s.laneCount; index++ {
 		lane := <-s.lanes
 		_, err := lane.worker.Inspect(
 			context.Background(),

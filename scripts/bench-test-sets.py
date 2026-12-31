@@ -133,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog="""\
 By default the WCP and GoTestWAF local packs under .data/corpora/ are run
-against 0waf with 8 client connections and 8 target workers. Use
+against 0waf with 12 client connections and 12 Nginx-family workers. Use
 --targets 0waf,secvec to compare 0waf with the supplementary SecVec full-HTTP
 target, --targets all for all five targets, and --limit N for a fast
 deterministic proportional sample. Use --dataset all to include the optional
@@ -206,8 +206,8 @@ Target override environment variables match scripts/bench-four-targets.py:
         "--nginx-workers",
         default=str(DEFAULT_NGINX_WORKERS),
         help=(
-            "Nginx worker_processes for WAF targets and HTTPWorker lanes/"
-            f"GOMAXPROCS for SecVec (default: {DEFAULT_NGINX_WORKERS})"
+            "Nginx worker_processes for Nginx-family targets; SecVec is a "
+            f"single Go process (default: {DEFAULT_NGINX_WORKERS})"
         ),
     )
     pin_group = parser.add_mutually_exclusive_group()

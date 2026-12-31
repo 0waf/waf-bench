@@ -19,7 +19,7 @@ metadata, or unrun metrics is partial and cannot be imported into
 An optional `native_nginx` object may accompany a complete four-target report
 as a no-WAF performance reference. It is measured with the same disposable
 upstream, client concurrency, BlazeHTTP corpus, synthetic scenarios, and
-pinned worker count (default 8), using the official `nginx:1.30.9` image.
+pinned worker count (default 12), using the official `nginx:1.30.9` image.
 Because Nginx has no WAF, attack requests are forwarded and measured
 detection is 0%; the baseline never substitutes for any required WAF target.
 
@@ -54,8 +54,8 @@ Upstream release versions are not hardcoded in manifests or adapters.
 - The target is configured to forward allowed traffic to the disposable
   upstream; direct baseline/allow/block smoke checks validate that traffic
   reaches the WAF before corpus/performance measurement.
-- All four targets use the same pinned `worker_processes` value
-  (`--nginx-workers`, default 8). The suite observes worker process counts
+- All four Nginx-family targets use the same pinned `worker_processes` value
+  (`--nginx-workers`, default 12). The suite observes worker process counts
   after start, aborts the run if the count cannot be read or differs from the
   configured value, and records the observed counts in report provenance.
   CPU affinity/cpuset limits alone are not used to control Nginx
@@ -187,10 +187,14 @@ them with SecVec `HTTPWorker` (`HTTPWire1`), returns HTTP 403 when the
 configured decision fires, and forwards allowed requests to the same
 disposable upstream as the WAF targets. The default block decision is
 SecVec's native `DetectionResult.Alert`; `--secvec-block-mode would_block`
-selects the shadow `WOULD_BLOCK` policy. The target uses 8 `HTTPWorker` lanes
-and `GOMAXPROCS=8` by default, matching 8 verified Nginx `worker_processes`
-and 8 replay client connections (`--concurrency 8`) so the comparison does
-not depend on unequal worker or client capacity. Its HTTP parser matches the
+selects the shadow `WOULD_BLOCK` policy. SecVec is a single Go process and
+does not define Nginx `worker_processes` or a worker count. Under 12-core
+pinning the Go runtime observes the affinity and reports `GOMAXPROCS=12`.
+SecVec v0.4.2's default detector admits at most 128 KiB of field payload and
+128 KiB of
+decoded data per request; a 1 MiB single form field is omitted and marked
+`Review/Incomplete` (not `Alert`) in the default `alert` mode, so its 1 MiB
+POST result does not represent full-body inspection. Its HTTP parser matches the
 Nginx benchmark header limits (64 KiB request line, 64 KiB per header line,
 256 KiB total headers; 414 for an oversized request line, 400 for invalid
 percent escapes in the URI path). SecVec RSS is measured from

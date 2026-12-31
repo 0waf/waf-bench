@@ -55,7 +55,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--native-raw-dir", default="")
     parser.add_argument("--concurrency", type=int, default=64)
     parser.add_argument("--runs", type=int, default=1)
-    parser.add_argument("--nginx-workers", type=int, default=8)
+    parser.add_argument("--nginx-workers", type=int, default=12)
     parser.add_argument("--synthetic-concurrency", type=int, default=64)
     parser.add_argument("--synthetic-warmup", default="2s")
     parser.add_argument("--synthetic-duration", default="10s")
