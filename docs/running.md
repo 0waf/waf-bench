@@ -38,7 +38,7 @@ use (
     /path/to/0waf
 )
 
-replace github.com/0waf/0waf v0.1.11 => /path/to/0waf
+replace github.com/0waf/0waf v0.1.13 => /path/to/0waf
 ```
 
 ```sh
@@ -204,7 +204,7 @@ python3 scripts/bench-four-targets.py \
   --corpus .data/blazehttp/testcases \
   --rules /path/outside/repo/rules.json \
   --rules-source "official rules catalog" \
-  --0waf-image 0waf/0waf:v0.1.11 \
+  --0waf-image 0waf/0waf:v0.1.13 \
   --safeline-trust-compose \
   --output-dir reports/<run-id>
 ```

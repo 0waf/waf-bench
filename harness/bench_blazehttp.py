@@ -46,7 +46,7 @@ Environment overrides:
   LIBWAF_TOOLS_DIR      Directory containing waf-pack-check
   WAF_BENCH_LIBWAF_TOOLS_IMAGE
                         Tool image for extraction
-                        (default: 0waf/libwaf-tools:v0.1.4)
+                        (default: 0waf/libwaf-tools:v0.1.5)
   WAF_CORPUS_DIR        BlazeHTTP testcases directory (default: .data/blazehttp/testcases)
   NGINX_WORKERS         NGINX worker_processes value (default: 12; verified via /proc)
   CLIENT_CONCURRENCY    concurrent client workers (default: 64)
