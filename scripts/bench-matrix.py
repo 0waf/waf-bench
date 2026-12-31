@@ -67,7 +67,9 @@ By default all six targets and all five workloads run with strict 12-core
 CPU pinning. Non-0waf targets are reused from .data/matrix-cache when their
 exact version/digest, workload hashes, tools, host environment, and CPU
 partition match; 0waf is always rerun. Use --no-reuse-cache to force a full
-replay and --no-pin-cores to disable CPU pinning.
+replay, --resume-run to continue an interrupted matrix in the same output
+directory with a matching fingerprint, --check-upstreams to verify the five
+non-0waf targets before measuring, and --no-pin-cores to disable CPU pinning.
 
 Example:
   python3 scripts/bench-matrix.py --targets all --datasets all \\
@@ -185,6 +187,31 @@ Example:
         help="ignore cached non-0waf results and rerun every target",
     )
     parser.add_argument("--use-cache", action="store_true")
+    parser.add_argument(
+        "--resume-run",
+        action="store_true",
+        help=(
+            "continue an interrupted matrix in an existing output directory; "
+            "reuse completed target/dataset checkpoints only when the current "
+            "fingerprint matches"
+        ),
+    )
+    parser.add_argument(
+        "--check-upstreams",
+        action="store_true",
+        help=(
+            "check SecVec, SafeLine CE, Baota aaWAF, ModSecurity + OWASP CRS, "
+            "and native Nginx for upstream updates before measuring"
+        ),
+    )
+    parser.add_argument(
+        "--allow-upstream-updates",
+        action="store_true",
+        help=(
+            "record detected upstream updates and continue instead of stopping "
+            "before the matrix"
+        ),
+    )
     parser.add_argument("--origin", default="self-hosted-workstation")
     parser.add_argument(
         "--secvec-block-mode",
@@ -265,10 +292,13 @@ def settings_from_args(args: Any) -> MatrixSettings:
         synthetic_timeout=args.synthetic_timeout.strip(),
         limit=limit,
         replace=bool(args.replace),
+        resume_run=bool(args.resume_run),
         pin_cores=pin_cores,
         reuse_cache=not bool(args.no_reuse_cache),
         cache_dir=Path(args.cache_dir).expanduser(),
         use_cache=bool(args.use_cache),
+        check_upstreams=bool(args.check_upstreams),
+        allow_upstream_updates=bool(args.allow_upstream_updates),
         secvec_block_mode=args.secvec_block_mode,
         secvec_max_request_bytes=_parse_positive(
             args.secvec_max_request_bytes, "--secvec-max-request-bytes"
@@ -326,6 +356,12 @@ def _sanitized_command(settings: MatrixSettings) -> list[str]:
         command.append("--no-pin-cores")
     if not settings.reuse_cache:
         command.append("--no-reuse-cache")
+    if settings.resume_run:
+        command.append("--resume-run")
+    if settings.check_upstreams:
+        command.append("--check-upstreams")
+    if settings.allow_upstream_updates:
+        command.append("--allow-upstream-updates")
     if "secvec" in settings.targets:
         command.extend(
             [

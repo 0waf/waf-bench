@@ -51,7 +51,8 @@ true:
   and count; `0waf` always reruns while non-0waf targets may be reused only
   when their cache fingerprint matches exactly.
 - `provenance` and `hashes` identify the command, CPU pinning, cache reuse,
-  inputs, and raw results with SHA-256 hashes.
+  optional same-run resume state, optional upstream freshness results, inputs,
+  and raw results with SHA-256 hashes.
 
 Historical four-target report bundles remain valid under the legacy schema,
 but the current comparison page and matrix importer consume complete

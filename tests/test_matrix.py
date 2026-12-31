@@ -11,7 +11,7 @@ from unittest import mock
 
 from harness import matrix
 from harness.cpu_pinning import CpuPartition
-from harness.errors import UsageError
+from harness.errors import PerfFailure, UsageError
 from harness.report_schema import REQUIRED_METRICS
 from harness.suite import SuiteContext
 from harness.synthetic import SCENARIO_NAMES
@@ -379,6 +379,29 @@ class MatrixSettingsTests(unittest.TestCase):
                         env={},
                     )
                 )
+
+    def test_normalize_settings_allows_existing_output_only_for_resume(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "out"
+            output.mkdir()
+            (output / "partial").write_text("partial\n", encoding="utf-8")
+            base = matrix.MatrixSettings(
+                targets=("nginx",),
+                datasets=("synthetic",),
+                output_dir=output,
+                cache_dir=root / "cache",
+                pin_cores=None,
+                env={},
+            )
+            with self.assertRaises(UsageError):
+                matrix.normalize_settings(base)
+            resumed = matrix.normalize_settings(
+                replace(base, resume_run=True)
+            )
+            self.assertTrue(resumed.resume_run)
 
 
 class MatrixFingerprintTests(unittest.TestCase):
@@ -1310,6 +1333,329 @@ class MatrixSummaryTests(unittest.TestCase):
             self.assertFalse(summary["site_importable"])
             self.assertEqual(
                 matrix.validate_matrix_report(summary), []
+            )
+
+
+class MatrixResumeTests(unittest.TestCase):
+    class FakeRunning:
+        def __init__(self) -> None:
+            self.resolution = {
+                "name": "secvec",
+                "version": "v0.4.2",
+                "digest": "sha256:" + "a" * 64,
+            }
+            self.worker_processes = None
+            self.target_port = 18080
+            self.rss_containers: list[str] = []
+            self.rss_pids: list[int] = []
+            self.base_url = "http://127.0.0.1:18080"
+
+        def __enter__(self) -> "MatrixResumeTests.FakeRunning":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def verify_cpu_pinning(self) -> dict[str, object]:
+            return {"target": {"observed_cpus": ["0"]}}
+
+    def _context(self, root: Path) -> SuiteContext:
+        return SuiteContext(
+            work_dir=root / "work",
+            raw_dir=root / "raw",
+            replay_bin=root / "replay",
+            upstream_bin=root / "upstream",
+            replay_sha256="1" * 64,
+            upstream_sha256="2" * 64,
+        )
+
+    def _resolved(self) -> matrix.ResolvedTarget:
+        return matrix.ResolvedTarget(
+            "secvec",
+            "secvec",
+            {
+                "name": "secvec",
+                "version": "v0.4.2",
+                "digest": "sha256:" + "a" * 64,
+            },
+        )
+
+    def _settings(
+        self,
+        root: Path,
+        datasets: tuple[str, ...],
+    ) -> matrix.MatrixSettings:
+        return matrix.MatrixSettings(
+            targets=("secvec",),
+            datasets=datasets,
+            output_dir=root / "out",
+            run_id="matrix-resume-test",
+            pin_cores=None,
+            cpu_partition=None,
+            resume_run=True,
+            env={},
+        )
+
+    def test_resume_skips_completed_target_and_returns_saved_results(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = self._settings(root, ("wcp",))
+            context = self._context(root)
+            resume_state = matrix._load_resume_state(settings)
+            resume_target = matrix._new_resume_target("resume-key")
+            resume_state["targets"]["secvec"] = resume_target
+            start_calls = 0
+            replay_calls = 0
+            raw_bytes = b'{"dataset":"wcp"}\n'
+
+            def fake_replay(runner_id: str, **kwargs: object) -> tuple:
+                nonlocal replay_calls
+                replay_calls += 1
+                raw_path = kwargs["raw_path"]
+                assert isinstance(raw_path, Path)
+                raw_path.parent.mkdir(parents=True, exist_ok=True)
+                raw_path.write_bytes(raw_bytes)
+                return (
+                    sample_metrics(),
+                    {"corpus": {"total": 1}},
+                    matrix.sha256_bytes(raw_bytes),
+                )
+
+            def fake_start(*args: object, **kwargs: object) -> object:
+                nonlocal start_calls
+                start_calls += 1
+                return self.FakeRunning()
+
+            with (
+                mock.patch.object(
+                    matrix, "_start_target", side_effect=fake_start
+                ),
+                mock.patch.object(
+                    matrix, "_replay_corpus", side_effect=fake_replay
+                ),
+            ):
+                first = matrix._run_fresh_target(
+                    self._resolved(),
+                    settings,
+                    {},
+                    context,
+                    None,
+                    resume_state=resume_state,
+                    resume_target=resume_target,
+                )
+                reloaded = matrix._load_resume_state(settings)
+                saved = reloaded["targets"]["secvec"]
+                second = matrix._run_fresh_target(
+                    self._resolved(),
+                    settings,
+                    {},
+                    context,
+                    None,
+                    resume_state=reloaded,
+                    resume_target=saved,
+                )
+            self.assertEqual(start_calls, 1)
+            self.assertEqual(replay_calls, 1)
+            self.assertFalse(first["resumed"])
+            self.assertTrue(second["resumed"])
+            self.assertEqual(
+                second["datasets"]["wcp"]["metrics"]["rps"]["value"],
+                1000.0,
+            )
+            self.assertEqual(second["resumed_datasets"], ["wcp"])
+
+    def test_resume_runs_only_missing_synthetic_workload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = self._settings(root, ("wcp", "synthetic"))
+            context = self._context(root)
+            raw_path = settings.output_dir / "raw" / "secvec-wcp.json"
+            raw_path.parent.mkdir(parents=True, exist_ok=True)
+            raw_bytes = b'{"dataset":"wcp"}\n'
+            raw_path.write_bytes(raw_bytes)
+            resume_state = matrix._load_resume_state(settings)
+            resume_target = matrix._new_resume_target("resume-key")
+            resume_target["resolution"] = self._resolved().resolution
+            resume_target["datasets"]["wcp"] = {
+                "metrics": sample_metrics(),
+                "raw_summary": {"corpus": {"total": 1}},
+                "raw_sha256": matrix.sha256_bytes(raw_bytes),
+                "raw_file": "raw/secvec-wcp.json",
+                "corpus": {"total": 1},
+                "effective_exclusions": [],
+            }
+            resume_state["targets"]["secvec"] = resume_target
+            start_calls = 0
+            replay_calls = 0
+            synthetic_calls = 0
+            synthetic_bytes = b'{"synthetic":true}\n'
+
+            def fake_synthetic(
+                runner_id: str,
+                site_id: str,
+                running: object,
+                current_settings: matrix.MatrixSettings,
+                current_context: SuiteContext,
+            ) -> dict[str, object]:
+                nonlocal synthetic_calls
+                synthetic_calls += 1
+                synthetic_path = (
+                    current_settings.output_dir
+                    / "raw"
+                    / "secvec-synthetic.json"
+                )
+                synthetic_path.write_bytes(synthetic_bytes)
+                return {
+                    "scenarios": {
+                        name: sample_scenario_result()
+                        for name in SCENARIO_NAMES
+                    },
+                    "peak_rss_kib": 1024.0,
+                    "raw_sha256": matrix.sha256_bytes(synthetic_bytes),
+                    "raw_path": synthetic_path,
+                }
+
+            def fake_start(*args: object, **kwargs: object) -> object:
+                nonlocal start_calls
+                start_calls += 1
+                return self.FakeRunning()
+
+            def fail_replay(*args: object, **kwargs: object) -> tuple:
+                nonlocal replay_calls
+                replay_calls += 1
+                raise AssertionError("completed wcp must not be replayed")
+
+            with (
+                mock.patch.object(
+                    matrix, "_start_target", side_effect=fake_start
+                ),
+                mock.patch.object(
+                    matrix,
+                    "_run_synthetic",
+                    side_effect=fake_synthetic,
+                ),
+                mock.patch.object(
+                    matrix, "_replay_corpus", side_effect=fail_replay
+                ),
+            ):
+                result = matrix._run_fresh_target(
+                    self._resolved(),
+                    settings,
+                    {},
+                    context,
+                    None,
+                    resume_state=resume_state,
+                    resume_target=resume_target,
+                )
+            self.assertEqual(start_calls, 1)
+            self.assertEqual(replay_calls, 0)
+            self.assertEqual(synthetic_calls, 1)
+            self.assertTrue(result["resumed"])
+            self.assertEqual(result["resumed_datasets"], ["wcp"])
+            self.assertIn("wcp", result["datasets"])
+            self.assertIsNotNone(result["synthetic"])
+
+    def test_resume_rejects_mismatched_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            resolved = self._resolved()
+            settings = matrix.MatrixSettings(
+                targets=("secvec",),
+                datasets=("wcp",),
+                output_dir=root / "out",
+                run_id="matrix-resume-test",
+                pin_cores=None,
+                cpu_partition=None,
+                resume_run=True,
+                reuse_cache=False,
+                env={},
+            )
+            inputs = {
+                "wcp": matrix.DatasetInput(
+                    "wcp",
+                    root / "wcp.wbcorpus",
+                    "wbcorpus",
+                    {
+                        "version": "wcp-v1",
+                        "sha256": SHA_A,
+                        "pack_sha256": SHA_B,
+                        "samples": 2,
+                        "black": 1,
+                        "white": 1,
+                        "revision": "rev1",
+                        "projection": None,
+                    },
+                )
+            }
+            context = self._context(root)
+            environment = {
+                "host": "test-host",
+                "cpu": "test-cpu",
+                "cpu_count": 24,
+                "memory_total_kib": 1024,
+                "kernel": "test-kernel",
+                "docker": "test-docker",
+                "architecture": "x86_64",
+                "cpuset": "0-23",
+            }
+            with mock.patch.object(
+                matrix,
+                "_load_resume_state",
+                return_value={
+                    "schema_version": 1,
+                    "run_id": settings.run_id,
+                    "targets": {
+                        "secvec": matrix._new_resume_target("wrong-key")
+                    },
+                },
+            ):
+                with self.assertRaises(PerfFailure):
+                    matrix.measure_matrix_target(
+                        resolved,
+                        settings,
+                        inputs=inputs,
+                        context=context,
+                        environment=environment,
+                    )
+
+
+class MatrixUpstreamCheckTests(unittest.TestCase):
+    def test_update_check_stops_before_creating_output_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "matrix-out"
+            settings = matrix.MatrixSettings(
+                targets=("nginx",),
+                datasets=("synthetic",),
+                output_dir=output,
+                run_id="matrix-update-check",
+                pin_cores=None,
+                cache_dir=root / "cache",
+                check_upstreams=True,
+                env={},
+            )
+            result = {
+                "schema_version": 1,
+                "status": "updates_available",
+                "updates_available": ["nginx"],
+                "incomplete": [],
+                "targets": {"nginx": {"status": "update_available"}},
+            }
+            with (
+                mock.patch.object(
+                    matrix.harness, "docker_available", return_value=(True, "")
+                ),
+                mock.patch.object(
+                    matrix, "run_upstream_checks", return_value=result
+                ),
+            ):
+                with self.assertRaises(PerfFailure):
+                    matrix.run_matrix(settings)
+            self.assertFalse(output.exists())
+            self.assertTrue(
+                (root / "matrix-update-check.upstream-check.json").is_file()
             )
 
 

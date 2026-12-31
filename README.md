@@ -274,6 +274,29 @@ SHA-256 checks, and pinning evidence, and are marked `reused: true` in the
 report. `0waf` is always rerun; pass `--no-reuse-cache` to force every target
 to rerun.
 
+Before a formal matrix run, check whether the five non-0waf targets changed
+upstream:
+
+```sh
+python3 scripts/check-upstreams.py
+```
+
+The check compares SecVec tags, the official SafeLine compose SHA-256, Baota
+aaWAF package headers against the local cache, the ModSecurity Docker Hub tag
+digest, and the latest stable Nginx tag/digest. It exits with status 2 when an
+update is detected, unless `--allow-updates` is passed. The same check can run
+inside the matrix with `--check-upstreams`; by default the matrix stops before
+measuring when an update is found, and `--allow-upstream-updates` records the
+result and continues after review.
+
+If a matrix run is interrupted, pass `--resume-run` with the same
+`--output-dir`/`--run-id` and unchanged settings to reuse completed
+target/dataset checkpoints. Resume state is stored in
+`.resume-state.json`; a fingerprint change (target version, dataset, tools,
+environment, or CPU partition) is rejected instead of mixing results. The
+0waf target is never reused across independent runs, but an interrupted
+same-run checkpoint can be resumed explicitly.
+
 The replay, upstream, and synthetic loadgen binaries are built with
 `-buildvcs=false`, so Python/report-only changes in `waf-bench` do not change
 their hashes or invalidate third-party target caches. A real Go tool source,

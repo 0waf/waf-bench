@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -77,6 +78,7 @@ from .test_sets import (
     default_corpus_path,
     ensure_local_data_path,
 )
+from .upstream_check import run_upstream_checks
 
 MATRIX_SCHEMA_VERSION = 1
 MATRIX_KIND = "waf-bench-matrix-report"
@@ -171,11 +173,14 @@ class MatrixSettings:
     synthetic_timeout: str = "60s"
     limit: int | None = None
     replace: bool = False
+    resume_run: bool = False
     pin_cores: int | None = DEFAULT_PIN_CORES
     cpu_partition: CpuPartition | None = None
     reuse_cache: bool = True
     cache_dir: Path = DEFAULT_CACHE_DIR
     use_cache: bool = False
+    check_upstreams: bool = False
+    allow_upstream_updates: bool = False
     secvec_block_mode: str = DEFAULT_SECVEC_BLOCK_MODE
     secvec_max_request_bytes: int = DEFAULT_SECVEC_MAX_REQUEST_BYTES
     origin: str = "self-hosted-workstation"
@@ -477,9 +482,15 @@ def normalize_settings(settings: MatrixSettings) -> MatrixSettings:
         else REPO_ROOT / ".data" / "matrix-runs" / run_id
     ).expanduser().resolve()
     output_dir = ensure_local_data_path(output_dir, kind="matrix report")
-    if output_dir.exists() and any(output_dir.iterdir()) and not settings.replace:
+    if (
+        output_dir.exists()
+        and any(output_dir.iterdir())
+        and not settings.replace
+        and not settings.resume_run
+    ):
         raise UsageError(
-            f"output directory is not empty: {output_dir}; choose a new path or pass --replace"
+            f"output directory is not empty: {output_dir}; choose a new path, "
+            "pass --replace for a fresh run, or --resume-run to continue"
         )
     cache_dir = Path(settings.cache_dir).expanduser().resolve()
     if not cache_dir.is_absolute():
@@ -508,6 +519,7 @@ def normalize_settings(settings: MatrixSettings) -> MatrixSettings:
         synthetic_timeout=harness.normalize_duration(settings.synthetic_timeout),
         limit=settings.limit,
         replace=settings.replace,
+        resume_run=settings.resume_run,
         pin_cores=(
             settings.pin_cores
             if cpu_partition is not None
@@ -517,6 +529,8 @@ def normalize_settings(settings: MatrixSettings) -> MatrixSettings:
         reuse_cache=settings.reuse_cache,
         cache_dir=cache_dir,
         use_cache=settings.use_cache,
+        check_upstreams=settings.check_upstreams,
+        allow_upstream_updates=settings.allow_upstream_updates,
         secvec_block_mode=settings.secvec_block_mode,
         secvec_max_request_bytes=settings.secvec_max_request_bytes,
         origin=settings.origin.strip() or "self-hosted-workstation",
@@ -1368,18 +1382,256 @@ def _run_synthetic(
     return payload
 
 
+_RESUME_SCHEMA_VERSION = 1
+
+
+def _resume_state_path(settings: MatrixSettings) -> Path:
+    if settings.output_dir is None:
+        raise PerfFailure("resume state requires an output directory")
+    return settings.output_dir / ".resume-state.json"
+
+
+def _load_resume_state(settings: MatrixSettings) -> dict[str, Any]:
+    path = _resume_state_path(settings)
+    if not path.is_file():
+        return {
+            "schema_version": _RESUME_SCHEMA_VERSION,
+            "run_id": settings.run_id,
+            "targets": {},
+        }
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PerfFailure(f"cannot read resume state {path}: {exc}") from exc
+    if (
+        not isinstance(document, dict)
+        or document.get("schema_version") != _RESUME_SCHEMA_VERSION
+    ):
+        raise PerfFailure(f"unsupported resume state schema: {path}")
+    if document.get("run_id") != settings.run_id:
+        raise PerfFailure(
+            f"resume state run_id {document.get('run_id')!r} does not match "
+            f"{settings.run_id!r}"
+        )
+    if not isinstance(document.get("targets"), dict):
+        document["targets"] = {}
+    return document
+
+
+def _save_resume_state(
+    settings: MatrixSettings,
+    state: Mapping[str, Any],
+) -> None:
+    path = _resume_state_path(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.tmp")
+    temp.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temp, path)
+
+
+def _new_resume_target(cache_key: str) -> dict[str, Any]:
+    return {
+        "cache_key": cache_key,
+        "resolution": None,
+        "worker_processes": None,
+        "pin_evidence": _pin_observation(),
+        "datasets": {},
+        "synthetic": None,
+        "complete": False,
+    }
+
+
+def _resume_raw_path(
+    settings: MatrixSettings,
+    raw_file: Any,
+    raw_sha: Any,
+) -> Path | None:
+    if (
+        settings.output_dir is None
+        or not isinstance(raw_file, str)
+        or not raw_file
+        or not isinstance(raw_sha, str)
+        or not raw_sha
+    ):
+        return None
+    path = settings.output_dir / raw_file
+    if not path.is_file() or sha256_file(path) != raw_sha:
+        return None
+    return path
+
+
+def _resumed_dataset_payload(
+    settings: MatrixSettings,
+    item: Any,
+) -> dict[str, Any] | None:
+    if not isinstance(item, Mapping):
+        return None
+    metrics = item.get("metrics")
+    raw_summary = item.get("raw_summary")
+    raw_sha = item.get("raw_sha256")
+    raw_path = _resume_raw_path(settings, item.get("raw_file"), raw_sha)
+    if (
+        raw_path is None
+        or not isinstance(metrics, dict)
+        or not isinstance(raw_summary, dict)
+    ):
+        return None
+    corpus = item.get("corpus")
+    return {
+        "metrics": metrics,
+        "raw_summary": raw_summary,
+        "raw_sha256": str(raw_sha),
+        "raw_path": raw_path,
+        "corpus": corpus if isinstance(corpus, dict) else None,
+        "effective_exclusions": tuple(
+            str(value)
+            for value in (item.get("effective_exclusions") or [])
+        ),
+        "reused": False,
+        "resumed": True,
+    }
+
+
+def _resumed_synthetic_payload(
+    settings: MatrixSettings,
+    item: Any,
+) -> dict[str, Any] | None:
+    if not isinstance(item, Mapping):
+        return None
+    scenarios = item.get("scenarios")
+    peak = item.get("peak_rss_kib")
+    raw_sha = item.get("raw_sha256")
+    raw_path = _resume_raw_path(settings, item.get("raw_file"), raw_sha)
+    if (
+        raw_path is None
+        or not isinstance(scenarios, dict)
+        or not isinstance(peak, (int, float))
+    ):
+        return None
+    payload: dict[str, Any] = {
+        "scenarios": scenarios,
+        "peak_rss_kib": float(peak),
+        "raw_sha256": str(raw_sha),
+        "raw_path": raw_path,
+        "reused": False,
+        "resumed": True,
+    }
+    if item.get("worker_processes") is not None:
+        payload["worker_processes"] = int(item["worker_processes"])
+    return payload
+
+
+def _relative_raw_file(settings: MatrixSettings, raw_path: Path) -> str:
+    if settings.output_dir is None:
+        return str(raw_path)
+    return str(raw_path.relative_to(settings.output_dir))
+
+
+def _save_resume_target(
+    settings: MatrixSettings,
+    resume_state: dict[str, Any],
+    resume_target: dict[str, Any],
+    runner_id: str,
+    running: Any,
+    pin_obs: Mapping[str, Any],
+) -> None:
+    resume_target["resolution"] = copy.deepcopy(running.resolution)
+    workers = getattr(running, "worker_processes", None)
+    resume_target["worker_processes"] = (
+        int(workers) if workers is not None else None
+    )
+    resume_target["pin_evidence"] = copy.deepcopy(dict(pin_obs))
+    resume_state.setdefault("targets", {})[
+        runner_id
+    ] = resume_target
+    _save_resume_state(settings, resume_state)
+
+
 def _run_fresh_target(
     resolved: ResolvedTarget,
     settings: MatrixSettings,
     inputs: Mapping[str, DatasetInput],
     context: SuiteContext,
     partition: CpuPartition | None,
+    *,
+    resume_state: dict[str, Any] | None = None,
+    resume_target: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     runner_id = resolved.runner_id
     site_id = resolved.site_id
+    resume_enabled = resume_state is not None and resume_target is not None
     pin_obs = _pin_observation()
+    if isinstance(
+        resume_target.get("pin_evidence")
+        if resume_target is not None
+        else None,
+        dict,
+    ):
+        pin_obs = copy.deepcopy(resume_target["pin_evidence"])
     datasets_payload: dict[str, Any] = {}
+    resumed_datasets: list[str] = []
     synthetic_payload: dict[str, Any] | None = None
+    resumed_synthetic = False
+    if resume_target is not None:
+        cached_datasets = resume_target.get("datasets")
+        if isinstance(cached_datasets, Mapping):
+            for dataset_id in REPLAY_DATASETS:
+                if dataset_id not in settings.datasets:
+                    continue
+                payload = _resumed_dataset_payload(
+                    settings,
+                    cached_datasets.get(dataset_id),
+                )
+                if payload is not None:
+                    datasets_payload[dataset_id] = payload
+                    resumed_datasets.append(dataset_id)
+                    log(
+                        f"[{runner_id}] resuming completed dataset "
+                        f"{dataset_id} from checkpoint"
+                    )
+        synthetic_payload = _resumed_synthetic_payload(
+            settings,
+            resume_target.get("synthetic"),
+        )
+        if synthetic_payload is not None:
+            resumed_synthetic = True
+            log(f"[{runner_id}] resuming synthetic results from checkpoint")
+    remaining_replays = [
+        dataset_id
+        for dataset_id in REPLAY_DATASETS
+        if dataset_id in settings.datasets
+        and dataset_id not in datasets_payload
+    ]
+    need_synthetic = (
+        "synthetic" in settings.datasets and synthetic_payload is None
+    )
+    if (
+        resume_target is not None
+        and not remaining_replays
+        and not need_synthetic
+        and isinstance(resume_target.get("resolution"), dict)
+    ):
+        log(f"[{runner_id}] resume: all selected workloads are complete")
+        if resume_state is not None:
+            resume_target["complete"] = True
+            resume_state.setdefault("targets", {})[runner_id] = resume_target
+            _save_resume_state(settings, resume_state)
+        return {
+            "runner_id": runner_id,
+            "site_id": site_id,
+            "resolution": copy.deepcopy(resume_target["resolution"]),
+            "worker_processes": resume_target.get("worker_processes"),
+            "datasets": datasets_payload,
+            "synthetic": synthetic_payload,
+            "pin_evidence": pin_obs,
+            "reused": False,
+            "resumed": True,
+            "resumed_datasets": resumed_datasets,
+            "cache_key": None,
+        }
     with _start_target(resolved, settings, context, partition) as running:
         if partition is not None:
             if _PROCESS_MODELS[runner_id] == PROCESS_MODEL_SINGLE_GO:
@@ -1394,9 +1646,7 @@ def _run_fresh_target(
                 f"{format_cpu_list(partition.target_cpus)} and verified "
                 f"{execution}"
             )
-        for dataset_id in REPLAY_DATASETS:
-            if dataset_id not in settings.datasets:
-                continue
+        for dataset_id in remaining_replays:
             _record_pin_check(
                 running,
                 pin_obs,
@@ -1439,7 +1689,7 @@ def _run_fresh_target(
                 name=dataset_id,
                 target_id=runner_id,
             )
-            datasets_payload[dataset_id] = {
+            payload = {
                 "metrics": metrics,
                 "raw_summary": raw_summary,
                 "raw_sha256": raw_sha,
@@ -1448,7 +1698,29 @@ def _run_fresh_target(
                 "effective_exclusions": _replay_exclusion_ids(raw_summary),
                 "reused": False,
             }
-        if "synthetic" in settings.datasets:
+            datasets_payload[dataset_id] = payload
+            if resume_enabled:
+                assert resume_state is not None
+                assert resume_target is not None
+                resume_target.setdefault("datasets", {})[dataset_id] = {
+                    "metrics": metrics,
+                    "raw_summary": raw_summary,
+                    "raw_sha256": raw_sha,
+                    "raw_file": _relative_raw_file(settings, raw_path),
+                    "corpus": payload["corpus"],
+                    "effective_exclusions": list(
+                        payload["effective_exclusions"]
+                    ),
+                }
+                _save_resume_target(
+                    settings,
+                    resume_state,
+                    resume_target,
+                    runner_id,
+                    running,
+                    pin_obs,
+                )
+        if need_synthetic:
             _record_pin_check(
                 running,
                 pin_obs,
@@ -1467,10 +1739,48 @@ def _run_fresh_target(
                 target_id=runner_id,
             )
             synthetic_payload["reused"] = False
+            if resume_enabled:
+                assert resume_state is not None
+                assert resume_target is not None
+                resume_target["synthetic"] = {
+                    "scenarios": synthetic_payload["scenarios"],
+                    "peak_rss_kib": synthetic_payload["peak_rss_kib"],
+                    "raw_sha256": synthetic_payload["raw_sha256"],
+                    "raw_file": _relative_raw_file(
+                        settings, synthetic_payload["raw_path"]
+                    ),
+                    **(
+                        {
+                            "worker_processes": synthetic_payload[
+                                "worker_processes"
+                            ]
+                        }
+                        if synthetic_payload.get("worker_processes")
+                        is not None
+                        else {}
+                    ),
+                }
+                _save_resume_target(
+                    settings,
+                    resume_state,
+                    resume_target,
+                    runner_id,
+                    running,
+                    pin_obs,
+                )
         resolution = running.resolution
         worker_processes = getattr(running, "worker_processes", None)
         if worker_processes is not None:
             worker_processes = int(worker_processes)
+    if resume_enabled:
+        assert resume_state is not None
+        assert resume_target is not None
+        resume_target["resolution"] = copy.deepcopy(resolution)
+        resume_target["worker_processes"] = worker_processes
+        resume_target["pin_evidence"] = copy.deepcopy(pin_obs)
+        resume_target["complete"] = True
+        resume_state.setdefault("targets", {})[runner_id] = resume_target
+        _save_resume_state(settings, resume_state)
     return {
         "runner_id": runner_id,
         "site_id": site_id,
@@ -1480,6 +1790,8 @@ def _run_fresh_target(
         "synthetic": synthetic_payload,
         "pin_evidence": pin_obs,
         "reused": False,
+        "resumed": bool(resumed_datasets or resumed_synthetic),
+        "resumed_datasets": resumed_datasets,
         "cache_key": None,
     }
 
@@ -1632,9 +1944,42 @@ def measure_matrix_target(
             return _reuse_cached_target(
                 resolved, settings, cached, cache_key
             )
-    result = _run_fresh_target(
-        resolved, settings, inputs, context, partition
-    )
+    resume_state: dict[str, Any] | None = None
+    resume_target: dict[str, Any] | None = None
+    if settings.resume_run:
+        resume_state = _load_resume_state(settings)
+        resume_targets = resume_state.setdefault("targets", {})
+        existing = resume_targets.get(resolved.runner_id)
+        if existing is not None:
+            if (
+                not isinstance(existing, dict)
+                or existing.get("cache_key") != cache_key
+            ):
+                raise PerfFailure(
+                    f"[{resolved.runner_id}] resume checkpoint fingerprint "
+                    "does not match the current target, workloads, tools, "
+                    "environment, or CPU partition"
+                )
+            resume_target = existing
+        else:
+            resume_target = _new_resume_target(cache_key)
+            resume_targets[resolved.runner_id] = resume_target
+    if settings.resume_run:
+        assert resume_state is not None
+        assert resume_target is not None
+        result = _run_fresh_target(
+            resolved,
+            settings,
+            inputs,
+            context,
+            partition,
+            resume_state=resume_state,
+            resume_target=resume_target,
+        )
+    else:
+        result = _run_fresh_target(
+            resolved, settings, inputs, context, partition
+        )
     if cacheable:
         store_cached_target(
             settings,
@@ -1813,6 +2158,32 @@ def _corpus_summary(raw_summary: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _sanitize_upstream_check(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            str(key): _sanitize_upstream_check(item)
+            for key, item in value.items()
+            if str(key) != "local_path"
+        }
+    if isinstance(value, list):
+        return [_sanitize_upstream_check(item) for item in value]
+    if isinstance(value, str):
+        local_prefixes = sorted(
+            {
+                str(REPO_ROOT),
+                str(REPO_ROOT.parent),
+                str(REPO_ROOT.parent.parent),
+            },
+            key=len,
+            reverse=True,
+        )
+        sanitized = value
+        for prefix in local_prefixes:
+            sanitized = sanitized.replace(prefix, "<local>")
+        return sanitized
+    return value
+
+
 def build_matrix_summary(
     settings: MatrixSettings,
     *,
@@ -1822,6 +2193,7 @@ def build_matrix_summary(
     environment: Mapping[str, Any],
     secvec_build: SecVecBuild | None,
     command: list[str] | None,
+    upstream_check: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     partition = settings.cpu_partition
     date = datetime.now(timezone.utc).date().isoformat()
@@ -2074,6 +2446,17 @@ def build_matrix_summary(
     computed_targets = [
         target["id"] for target in targets_payload if not target.get("reused")
     ]
+    resumed_targets: list[str] = []
+    resumed_datasets: dict[str, list[str]] = {}
+    for runner_id in settings.targets:
+        target_result = target_results.get(runner_id) or {}
+        if not target_result.get("resumed"):
+            continue
+        site_id = RUNNER_TO_SITE[runner_id]
+        resumed_targets.append(site_id)
+        datasets_resumed = target_result.get("resumed_datasets")
+        if isinstance(datasets_resumed, list) and datasets_resumed:
+            resumed_datasets[site_id] = list(datasets_resumed)
     scenario_provenance: dict[str, Any] = {
         "mode": "six_target_five_dataset_matrix",
         "target_order": [RUNNER_TO_SITE[item] for item in settings.targets],
@@ -2125,7 +2508,16 @@ def build_matrix_summary(
             "reused_targets": reused_targets,
             "computed_targets": computed_targets,
         },
+        "resume": {
+            "enabled": settings.resume_run,
+            "resumed_targets": resumed_targets,
+            "resumed_datasets": resumed_datasets,
+        },
     }
+    if upstream_check is not None:
+        scenario_provenance["upstream_check"] = _sanitize_upstream_check(
+            upstream_check
+        )
     complete = (
         set(settings.targets) == {item[0] for item in MATRIX_TARGETS}
         and all(dataset in settings.datasets for dataset in REPLAY_DATASETS)
@@ -3534,6 +3926,26 @@ def render_matrix_markdown(summary: Mapping[str, Any]) -> str:
         f"computed={_cell(cache.get('computed_targets'))}; "
         "0waf is always rerun."
     )
+    resume = (
+        scenario.get("resume")
+        if isinstance(scenario.get("resume"), dict)
+        else {}
+    )
+    if resume.get("enabled"):
+        lines.append(
+            f"- Same-run resume: targets={_cell(resume.get('resumed_targets'))}; "
+            f"datasets={_cell(resume.get('resumed_datasets'))}."
+        )
+    upstream = (
+        scenario.get("upstream_check")
+        if isinstance(scenario.get("upstream_check"), dict)
+        else {}
+    )
+    if upstream:
+        lines.append(
+            f"- Upstream check: status={_cell(upstream.get('status'))}; "
+            f"updates={_cell(upstream.get('updates_available'))}."
+        )
     lines.append("")
     inputs = provenance.get("inputs") if isinstance(provenance.get("inputs"), list) else []
     if inputs:
@@ -3701,6 +4113,39 @@ def run_matrix(
         ok, reason = harness.docker_available()
         if not ok:
             raise PerfSkip(f"Docker is unavailable ({reason}); matrix was not run")
+    upstream_check_result: dict[str, Any] | None = None
+    if settings.check_upstreams:
+        upstream_check_result = run_upstream_checks(settings.env)
+        check_payload = (
+            json.dumps(upstream_check_result, ensure_ascii=False, indent=2)
+            + "\n"
+        )
+        updates = list(upstream_check_result.get("updates_available") or [])
+        if updates and not settings.allow_upstream_updates:
+            blocked_path = (
+                settings.output_dir.parent
+                / f"{settings.run_id}.upstream-check.json"
+            )
+            blocked_path.parent.mkdir(parents=True, exist_ok=True)
+            blocked_path.write_text(check_payload, encoding="utf-8")
+            raise PerfFailure(
+                "upstream updates detected for "
+                + ", ".join(updates)
+                + f"; inspect {blocked_path} or pass "
+                "--allow-upstream-updates after review"
+            )
+        settings.output_dir.mkdir(parents=True, exist_ok=True)
+        upstream_check_path = settings.output_dir / "upstream-check.json"
+        upstream_check_path.write_text(check_payload, encoding="utf-8")
+        log(
+            "upstream check: "
+            f"{upstream_check_result.get('status')}"
+            + (
+                f" (updates: {', '.join(upstream_check_result.get('updates_available') or [])})"
+                if upstream_check_result.get("updates_available")
+                else ""
+            )
+        )
     inputs = _prepare_dataset_inputs(settings)
     environment = collect_environment(
         origin=settings.origin,
@@ -3787,6 +4232,7 @@ def run_matrix(
             environment=environment,
             secvec_build=secvec_build,
             command=command,
+            upstream_check=upstream_check_result,
         )
         bundle = write_matrix_bundle(
             summary,

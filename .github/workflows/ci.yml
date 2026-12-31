@@ -64,10 +64,12 @@ jobs:
         run: |
           python3 scripts/targetctl.py --help >/dev/null
           python3 scripts/bench-four-targets.py --help >/dev/null
+          python3 scripts/bench-matrix.py --help >/dev/null
           python3 scripts/fetch-test-sets.py --help >/dev/null
           python3 scripts/bench-test-sets.py --help >/dev/null
           python3 scripts/validate-report.py --help >/dev/null
           python3 scripts/generate-report.py --help >/dev/null
+          python3 scripts/check-upstreams.py --help >/dev/null
           python3 tools/validate_report.py --help >/dev/null
           python3 tools/generate_report.py --help >/dev/null
           bash -n scripts/fetch-blazehttp-corpus.sh

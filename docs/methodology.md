@@ -44,6 +44,13 @@ Online runs refresh floating tags/URLs. For offline or pinned review, the
 operator can set an explicit image/URL/local package override; the report
 records the original source, override origin, and resolution timestamp.
 Upstream release versions are not hardcoded in manifests or adapters.
+Before formal six-target runs, `scripts/check-upstreams.py` (or
+`bench-matrix.py --check-upstreams`) checks SecVec tags, SafeLine compose
+SHA-256, aaWAF package metadata, the ModSecurity image digest, and the latest
+stable Nginx tag against the reference report. An interrupted matrix may be
+resumed with `--resume-run` only when the target, dataset, tool, environment,
+and CPU-partition fingerprint is unchanged; completed checkpoints are recorded
+in report provenance.
 
 ## Single-host measurement model
 

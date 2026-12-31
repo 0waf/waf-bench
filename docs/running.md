@@ -170,6 +170,31 @@ python3 scripts/update-deps.py --0waf-version vX.Y.Z --libwaf-tools-version vX.Y
 This updates `go.mod`/`go.sum` and the documented defaults across harness,
 target manifests, docs, and CI; use `--dry-run` first.
 
+## Unified six-target matrix
+
+For the current six-target × five-workload report, use
+`scripts/bench-matrix.py`. Check upstream target freshness first, then run the
+matrix with an exact 0waf image and rules catalog:
+
+```sh
+python3 scripts/check-upstreams.py
+python3 scripts/bench-matrix.py \
+  --targets all --datasets all \
+  --rules /path/outside/repo/rules.json \
+  --rules-source "<official rules source and version>" \
+  --0waf-image 0waf/0waf:vX.Y.Z \
+  --run-id "$(date +%Y-%m-%d)-vX.Y.Z-six-target" \
+  --output-dir ".data/matrix-runs/$(date +%Y-%m-%d)-vX.Y.Z-six-target" \
+  --report-path "reports/$(date +%Y-%m-%d)-vX.Y.Z-six-target/summary.json"
+```
+
+`--check-upstreams` runs the same freshness check inside the matrix and stops
+before measuring on updates unless `--allow-upstream-updates` is supplied.
+To continue an interrupted run, reuse the same output directory and run ID
+with `--resume-run`; completed target/dataset checkpoints are reused only
+when the fingerprint matches. The legacy four-target wrapper above remains
+available for historical four-target reports.
+
 ## Full four-target live suite
 
 ```sh
