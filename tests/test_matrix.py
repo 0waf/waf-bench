@@ -531,22 +531,6 @@ class MatrixFingerprintTests(unittest.TestCase):
                 )
             ),
         )
-        env_settings = replace(
-            settings,
-            env={"WAF_BENCH_SAFELINE_IMAGE_TAG": "v2"},
-        )
-        self.assertNotEqual(
-            base,
-            matrix._cache_key(
-                matrix.target_cache_fingerprint(
-                    resolved,
-                    env_settings,
-                    inputs=inputs,
-                    context=context,
-                    environment=environment,
-                )
-            ),
-        )
         partition = CpuPartition(
             requested_cores=8,
             target_cpus=(0, 2, 4, 6, 8, 10, 12, 14),
@@ -567,6 +551,81 @@ class MatrixFingerprintTests(unittest.TestCase):
                 )
             ),
         )
+
+    def test_fingerprint_scopes_target_env_by_runner(self) -> None:
+        resolved, settings, inputs, context, environment = self._fixture()
+        unrelated = replace(
+            settings,
+            env={
+                "WAF_BENCH_NATIVE_NGINX_IMAGE": "nginx:1.30.9",
+                "WAF_BENCH_MODSECURITY_IMAGE": "example/modsecurity:new",
+                "WAF_BENCH_SAFELINE_IMAGE_TAG": "v2",
+                "WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE": "cloudwaf-new.tar.gz",
+            },
+        )
+        self.assertEqual(
+            matrix._cache_key(
+                matrix.target_cache_fingerprint(
+                    resolved,
+                    settings,
+                    inputs=inputs,
+                    context=context,
+                    environment=environment,
+                )
+            ),
+            matrix._cache_key(
+                matrix.target_cache_fingerprint(
+                    resolved,
+                    unrelated,
+                    inputs=inputs,
+                    context=context,
+                    environment=environment,
+                )
+            ),
+        )
+        target_env = {
+            "secvec": {
+                "WAF_BENCH_OFFLINE": "1",
+            },
+            "safeline": {
+                "WAF_BENCH_SAFELINE_IMAGE_TAG": "v2",
+            },
+            "baota-aawaf": {
+                "WAF_BENCH_AAWAF_CLOUDWAF_PACKAGE": "cloudwaf-new.tar.gz",
+            },
+            "nginx-modsecurity": {
+                "WAF_BENCH_MODSECURITY_IMAGE": "example/modsecurity:new",
+            },
+            "nginx": {
+                "WAF_BENCH_NATIVE_NGINX_IMAGE": "nginx:1.30.9",
+            },
+        }
+        for runner_id, env in target_env.items():
+            target = matrix.ResolvedTarget(
+                runner_id,
+                matrix.RUNNER_TO_SITE[runner_id],
+                make_resolution(runner_id),
+            )
+            baseline = matrix._cache_key(
+                matrix.target_cache_fingerprint(
+                    target,
+                    settings,
+                    inputs=inputs,
+                    context=context,
+                    environment=environment,
+                )
+            )
+            changed_settings = replace(settings, env=env)
+            changed = matrix._cache_key(
+                matrix.target_cache_fingerprint(
+                    target,
+                    changed_settings,
+                    inputs=inputs,
+                    context=context,
+                    environment=environment,
+                )
+            )
+            self.assertNotEqual(baseline, changed, runner_id)
 
 
 class MatrixCacheTests(unittest.TestCase):

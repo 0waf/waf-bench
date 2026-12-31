@@ -560,15 +560,30 @@ def _prepare_dataset_inputs(
     return inputs
 
 
-def _target_env_fingerprint(env: Mapping[str, str]) -> dict[str, str]:
-    prefixes = (
-        "WAF_BENCH_SAFELINE_",
-        "WAF_BENCH_AAWAF_",
-        "WAF_BENCH_MODSECURITY_",
-        "WAF_BENCH_NATIVE_NGINX_IMAGE",
-        "WAF_BENCH_OFFLINE",
-        "WAF_BENCH_CACHE_DIR",
-        "WAF_BENCH_STATE_DIR",
+_TARGET_ENV_PREFIXES: dict[str, tuple[str, ...]] = {
+    "0waf": (
+        "WAF_BENCH_0WAF_",
+        "WAF_BENCH_LIBWAF_TOOLS_",
+        "WAF_BENCH_RULES",
+    ),
+    "secvec": (),
+    "safeline": ("WAF_BENCH_SAFELINE_",),
+    "baota-aawaf": ("WAF_BENCH_AAWAF_",),
+    "nginx-modsecurity": ("WAF_BENCH_MODSECURITY_",),
+    "nginx": ("WAF_BENCH_NATIVE_NGINX_IMAGE",),
+}
+_COMMON_TARGET_ENV_PREFIXES = (
+    "WAF_BENCH_OFFLINE",
+    "WAF_BENCH_CACHE_DIR",
+    "WAF_BENCH_STATE_DIR",
+)
+
+
+def _target_env_fingerprint(
+    runner_id: str, env: Mapping[str, str]
+) -> dict[str, str]:
+    prefixes = _COMMON_TARGET_ENV_PREFIXES + _TARGET_ENV_PREFIXES.get(
+        runner_id, ()
     )
     return {
         str(key): str(value)
@@ -763,7 +778,9 @@ def target_cache_fingerprint(
             partition.to_dict() if partition is not None else None
         ),
         "environment": _environment_fingerprint(environment),
-        "target_env": _target_env_fingerprint(settings.env),
+        "target_env": _target_env_fingerprint(
+            resolved.runner_id, settings.env
+        ),
         "tools": _tool_fingerprint(context),
     }
 
