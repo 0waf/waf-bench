@@ -1,0 +1,2284 @@
+[
+  {
+    "kind": "waf-bench-matrix-report",
+    "schema_version": 1,
+    "id": "2027-01-01-v0.2.0-six-target-12w",
+    "date": "2027-01-01",
+    "generated_at": "2027-01-01T14:33:57Z",
+    "reportPath": "reports/2027-01-01-v0.2.0-six-target-12w/summary.json",
+    "sha256": "83bfce5220cbd845d1cd2e80d863d924b10ee333415ebab67a37a9c8565e871c",
+    "complete": true,
+    "status": "complete",
+    "ruleset": {
+      "source": "0waf official clean-room baseline catalog (102 rules, Apache-2.0)",
+      "version": "sha256:d7173442d6e2a902e4600455642be1e93c65f8322b532e72b52c3d68c7d9590d",
+      "sha256": "38a578f0d4d6d82a2336cb9a04040462576d09b0d2d1aa1f448e4ea94cdf0b66",
+      "count": 102
+    },
+    "environment": {
+      "host": "debian",
+      "cpu": "AMD Ryzen 9 5900X 12-Core Processor",
+      "memory": "21.5 GiB",
+      "kernel": "6.18.33.1-microsoft-standard-WSL2",
+      "docker": "29.5.3",
+      "cpuset": "0-23",
+      "cpu_count": 24,
+      "origin": "self-hosted-workstation",
+      "upstream": "disposable Go HTTP upstream on loopback or host address (upstream/)"
+    },
+    "targets": [
+      {
+        "id": "0waf",
+        "name": "0waf",
+        "product": "0waf",
+        "version": "v0.2.0",
+        "digest": "sha256:253058930137103a64b46e90c3ac77334cc04320cf16201e3ff45e150afafa0e",
+        "reused": false,
+        "role": "primary",
+        "process_model": "nginx-workers",
+        "worker_processes": 12,
+        "digest_kind": "repo_digest",
+        "local_build": false,
+        "target_cpus": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20,
+          22
+        ]
+      },
+      {
+        "id": "secvec",
+        "name": "SecVec HTTP detector",
+        "product": "SecVec HTTP detector",
+        "version": "v0.4.2",
+        "digest": "sha256:f3948c8ca7626e383f295cbbeef2852e720928df23b682d5c15c5cd4967a150a",
+        "reused": true,
+        "role": "reference",
+        "process_model": "single-go-process",
+        "digest_kind": "binary_sha256",
+        "target_cpus": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20,
+          22
+        ],
+        "reuse": {
+          "cache_key": "59037511be6ef434bb1df9f861660f794ea0f1b92b77a42eeef461586b3dbd10",
+          "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+          "source_generated_at": "2026-12-31T05:26:02Z"
+        }
+      },
+      {
+        "id": "safeline",
+        "name": "SafeLine CE",
+        "product": "SafeLine CE",
+        "version": "v9.4.7",
+        "digest": "sha256:734fca39858f9f99c997e125f237a592464ab4f588c0f0daa30f4766216991d0",
+        "reused": true,
+        "role": "waf",
+        "process_model": "nginx-workers",
+        "worker_processes": 12,
+        "digest_kind": "repo_digest",
+        "target_cpus": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20,
+          22
+        ],
+        "reuse": {
+          "cache_key": "909cdbe832ebdac39e75778b3ffe2ac9a2748e4d09ea18c6f671e1df6cc4e2f3",
+          "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+          "source_generated_at": "2026-12-31T05:38:34Z"
+        }
+      },
+      {
+        "id": "aawaf",
+        "name": "宝塔 aaWAF",
+        "product": "宝塔 aaWAF",
+        "version": "7.8",
+        "digest": "sha256:1566df1585b375281129689177e0c54d6dea004c0cd34c90a2b487a6f976767c",
+        "reused": true,
+        "role": "waf",
+        "process_model": "nginx-workers",
+        "worker_processes": 12,
+        "digest_kind": "package_sha256",
+        "target_cpus": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20,
+          22
+        ],
+        "reuse": {
+          "cache_key": "f1f7e91df35eb6419f01c6fbbdf7149a26411698f5b0c8d73f1102a61a5eceb4",
+          "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+          "source_generated_at": "2026-12-31T05:47:02Z"
+        }
+      },
+      {
+        "id": "modsecurity",
+        "name": "ModSecurity + OWASP CRS",
+        "product": "ModSecurity + OWASP CRS",
+        "version": "4.32.0",
+        "digest": "sha256:b30b113eb1a37c16055b200c0a8f107c2698ecca1c8fc9b249516db39b4c67e8",
+        "reused": false,
+        "role": "waf",
+        "process_model": "nginx-workers",
+        "worker_processes": 12,
+        "digest_kind": "repo_digest",
+        "target_cpus": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20,
+          22
+        ]
+      },
+      {
+        "id": "nginx",
+        "name": "Nginx",
+        "product": "Nginx",
+        "version": "1.30.9",
+        "digest": "sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652",
+        "reused": false,
+        "role": "baseline",
+        "process_model": "nginx-workers",
+        "worker_processes": 12,
+        "digest_kind": "repo_digest",
+        "target_cpus": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20,
+          22
+        ]
+      }
+    ],
+    "datasets": [
+      {
+        "id": "blazehttp",
+        "name": "BlazeHTTP",
+        "version": "v0.3.0",
+        "source": "https://github.com/chaitin/blazehttp",
+        "samples": 33877,
+        "black": 658,
+        "white": 33219,
+        "sha256": "583643f1d750e8d25efe188a192899be26fa3373d714f8b6702d287f99efc291",
+        "results": {
+          "0waf": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.9680851063829787,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.999380110399386,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 34588.9433845564,
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 1.4172087948300849,
+                  "p50": 0.928591,
+                  "p95": 2.951597,
+                  "p99": 8.536242
+                },
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 339763.2
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 33877,
+              "selected": 33877,
+              "selected_black": 658,
+              "selected_white": 33219,
+              "selection": "all",
+              "format": "raw-files"
+            },
+            "raw_result": "raw/0waf-blazehttp.json",
+            "raw_sha256": "44e667012a45952110a0e47662f7dfa0faa027f67fdbea671f0f1d82f092e7f5"
+          },
+          "secvec": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.8130699088145896,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.003190944941148138,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9932402514980665,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 28296.49404062035,
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 2.1402981334772706,
+                  "p50": 1.622962,
+                  "p95": 4.873367,
+                  "p99": 8.616065
+                },
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 167408.0
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 33877,
+              "selected": 33877,
+              "selected_black": 658,
+              "selected_white": 33219,
+              "selection": "all",
+              "format": "raw-files"
+            },
+            "raw_result": "raw/secvec-blazehttp.json",
+            "raw_sha256": "14dce4522a5e3cdf8da8f698ff6455985f1d11484edc61d9582276d3dd179ecd",
+            "reuse": {
+              "cache_key": "59037511be6ef434bb1df9f861660f794ea0f1b92b77a42eeef461586b3dbd10",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:26:02Z"
+            }
+          },
+          "safeline": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.7735562310030395,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0002107227791324242,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9953951058240104,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 2715.058625191072,
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 23.486983111532084,
+                  "p50": 21.49093,
+                  "p95": 35.639569,
+                  "p99": 53.045404
+                },
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 1209753.6
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 33877,
+              "selected": 33877,
+              "selected_black": 658,
+              "selected_white": 33219,
+              "selection": "all",
+              "format": "raw-files"
+            },
+            "raw_result": "raw/safeline-blazehttp.json",
+            "raw_sha256": "039f1b61bc0703d88607f8109313dfbc8c452fae73b4ff2c738c7e83993aa247",
+            "reuse": {
+              "cache_key": "909cdbe832ebdac39e75778b3ffe2ac9a2748e4d09ea18c6f671e1df6cc4e2f3",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:38:34Z"
+            }
+          },
+          "aawaf": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.790273556231003,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0007525813540443722,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9951884759571391,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 5588.483545071434,
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 11.110928777232262,
+                  "p50": 4.13367,
+                  "p95": 34.853765,
+                  "p99": 141.773616
+                },
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 740966.4
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 33877,
+              "selected": 33877,
+              "selected_black": 658,
+              "selected_white": 33219,
+              "selection": "all",
+              "format": "raw-files"
+            },
+            "raw_result": "raw/aawaf-blazehttp.json",
+            "raw_sha256": "1d49f9b60c53ff3ae2c4b3d36d8cd5862189a785015c61f8c88e8f890e847099",
+            "reuse": {
+              "cache_key": "f1f7e91df35eb6419f01c6fbbdf7149a26411698f5b0c8d73f1102a61a5eceb4",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:47:02Z"
+            }
+          },
+          "modsecurity": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.7826747720364742,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.1482886300009031,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.8503704578327479,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 4308.0525980789835,
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 14.70973791180385,
+                  "p50": 11.253435,
+                  "p95": 31.971619,
+                  "p99": 82.925321
+                },
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 129638.4
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 33877,
+              "selected": 33877,
+              "selected_black": 658,
+              "selected_white": 33219,
+              "selection": "all",
+              "format": "raw-files"
+            },
+            "raw_result": "raw/modsecurity-blazehttp.json",
+            "raw_sha256": "c15cba7eae5e1bb5f830fd1204ec0c91767218f4f7c366cdf5699954d788dd05"
+          },
+          "nginx": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9805767925140951,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 58681.313135509175,
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 0.9647236454999852,
+                  "p50": 0.663564,
+                  "p95": 2.562282,
+                  "p99": 4.468883
+                },
+                "scenario": "BlazeHTTP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 18196.48
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 33877,
+              "selected": 33877,
+              "selected_black": 658,
+              "selected_white": 33219,
+              "selection": "all",
+              "format": "raw-files"
+            },
+            "raw_result": "raw/nginx-blazehttp.json",
+            "raw_sha256": "f00bf6f08ef3f5566402ec79d03685442ece28289d42a5005010db017f0f6425"
+          }
+        },
+        "revision": "afc88a94d03db1cd52156c34c3c9c58053c9f658"
+      },
+      {
+        "id": "wcp",
+        "name": "WAF Comparison Project (WCP)",
+        "version": "wcp-2024-12-01+8ec8263",
+        "source": "https://github.com/openappsec/waf-comparison-project",
+        "samples": 1114166,
+        "black": 73924,
+        "white": 1040242,
+        "sha256": "32e33fa7a46758ab47ba36cbfedb4b01aa2730f1a935b8992564e6629bdd17df",
+        "results": {
+          "0waf": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.9989448622910015,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 1.922629541971964e-05,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9999120418321866,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 15117.33670253141,
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 0.7775694072131083,
+                  "p50": 0.434605,
+                  "p95": 1.500874,
+                  "p99": 3.978497
+                },
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 656896.0
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 1114166,
+              "selected": 1114166,
+              "selected_black": 73924,
+              "selected_white": 1040242,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/0waf-wcp.json",
+            "raw_sha256": "fc63e6b64a5873cbe0f9d067701335df1c5edbae3cde37b47a1b2181f929b60b"
+          },
+          "secvec": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.9986743141604891,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0005537173080879257,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9993950632132016,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 14929.291342426843,
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 0.7815833183493304,
+                  "p50": 0.636873,
+                  "p95": 1.454205,
+                  "p99": 3.318614
+                },
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 175968.0
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 1114166,
+              "selected": 1114166,
+              "selected_black": 73924,
+              "selected_white": 1040242,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/secvec-wcp.json",
+            "raw_sha256": "c47d0819d0c514d7e83a86be051f36f09090f582b3a5f59437fdbe12f53f76c4",
+            "reuse": {
+              "cache_key": "59037511be6ef434bb1df9f861660f794ea0f1b92b77a42eeef461586b3dbd10",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:26:02Z"
+            }
+          },
+          "safeline": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.7003408906444456,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 4.229784992338321e-05,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9800783725225864,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 1903.613235710727,
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 6.28424178324086,
+                  "p50": 4.936186,
+                  "p95": 13.525075,
+                  "p99": 22.340797
+                },
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 1292083.2
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 1114166,
+              "selected": 1114166,
+              "selected_black": 73924,
+              "selected_white": 1040242,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/safeline-wcp.json",
+            "raw_sha256": "95a9f2ad268c2e1e83eab51512cf930de01cd05432a02b35328d7b59f7dbadc8",
+            "reuse": {
+              "cache_key": "909cdbe832ebdac39e75778b3ffe2ac9a2748e4d09ea18c6f671e1df6cc4e2f3",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:38:34Z"
+            }
+          },
+          "aawaf": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.6651831610843569,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0059216989892736495,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.972256378313465,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 2689.9847455638437,
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 4.4376548850449575,
+                  "p50": 1.264397,
+                  "p95": 11.693665,
+                  "p99": 55.8565
+                },
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 5077204.992
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 1114166,
+              "selected": 1114166,
+              "selected_black": 73924,
+              "selected_white": 1040242,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/aawaf-wcp.json",
+            "raw_sha256": "5483578fc81f0f16818b218685312be2ad5cb8b17fb392b24e996399c4cd9e6e",
+            "reuse": {
+              "cache_key": "f1f7e91df35eb6419f01c6fbbdf7149a26411698f5b0c8d73f1102a61a5eceb4",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:47:02Z"
+            }
+          },
+          "modsecurity": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.9270737514203777,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.2664149303719711,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.7464228849202004,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 1851.3632216013475,
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 6.462578299511025,
+                  "p50": 4.510221,
+                  "p95": 16.89404,
+                  "p99": 30.542352
+                },
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 429772.8
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 1114166,
+              "selected": 1114166,
+              "selected_black": 73924,
+              "selected_white": 1040242,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/modsecurity-wcp.json",
+            "raw_sha256": "e15bbfb207741c2520595a5daa7160f1c204ab324145ea384e5c55d4f440506c"
+          },
+          "nginx": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9336508204342979,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 32843.39725991526,
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 0.3477763523155436,
+                  "p50": 0.306549,
+                  "p95": 0.556814,
+                  "p99": 0.92852
+                },
+                "scenario": "WCP full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 80424.96
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 1114166,
+              "selected": 1114166,
+              "selected_black": 73924,
+              "selected_white": 1040242,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/nginx-wcp.json",
+            "raw_sha256": "d3641d1046c39fc6d76a6e3cba592f6d02171aa31e881808677718d5bb922376"
+          }
+        },
+        "revision": "8ec8263eebba76816601f7c7052f8ffb83e31312"
+      },
+      {
+        "id": "secvec",
+        "name": "SecVec Wild GitHub Benchmark",
+        "version": "v0.4.2",
+        "source": "https://github.com/yaklang/secvec",
+        "samples": 3554,
+        "black": 1709,
+        "white": 1845,
+        "sha256": "48cc9a93bcd2227ea8c2aa8b5992a102afde1b714b84e58b1351a68ace3f360e",
+        "results": {
+          "0waf": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.8882387361029842,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.004878048780487805,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.943725379853686,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 3676.4710902526813,
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 3.2037265686550365,
+                  "p50": 0.612983,
+                  "p95": 15.906052,
+                  "p99": 38.029835
+                },
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 657510.4
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 3554,
+              "selected": 3554,
+              "selected_black": 1709,
+              "selected_white": 1845,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/0waf-secvec.json",
+            "raw_sha256": "411989bbfc1a46014c1a8d91e18d09ac6f140aa1c178a36f8e0410464639b2a6"
+          },
+          "secvec": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.8812170860152135,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.024390243902439025,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9302194710185706,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 6304.550001363886,
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 1.8527827777152504,
+                  "p50": 0.741774,
+                  "p95": 8.085088,
+                  "p99": 16.59746
+                },
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 159500.0
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 3554,
+              "selected": 3554,
+              "selected_black": 1709,
+              "selected_white": 1845,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/secvec-secvec.json",
+            "raw_sha256": "9a3e215a1d416770b7a69ef275775b176800d0e8263cf7941a5e13d9ac699d13",
+            "reuse": {
+              "cache_key": "59037511be6ef434bb1df9f861660f794ea0f1b92b77a42eeef461586b3dbd10",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:26:02Z"
+            }
+          },
+          "safeline": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.5810415447630193,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.06612466124661247,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.7642093415869443,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 1453.8913101627204,
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 6.1914242364104215,
+                  "p50": 3.199265,
+                  "p95": 21.691277,
+                  "p99": 42.204475
+                },
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 1182515.2
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 3554,
+              "selected": 3554,
+              "selected_black": 1709,
+              "selected_white": 1845,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/safeline-secvec.json",
+            "raw_sha256": "8a343d93e1fb3b582fa5df2a31beb242ed480d850802c0df58cea6de5ea1a3e5",
+            "reuse": {
+              "cache_key": "909cdbe832ebdac39e75778b3ffe2ac9a2748e4d09ea18c6f671e1df6cc4e2f3",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:38:34Z"
+            }
+          },
+          "aawaf": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.6459918080748976,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.14092140921409213,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.7566122678671919,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 926.0405183494448,
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 12.719538109454136,
+                  "p50": 3.199216,
+                  "p95": 59.182112,
+                  "p99": 118.296676
+                },
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 1829765.12
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 3554,
+              "selected": 3554,
+              "selected_black": 1709,
+              "selected_white": 1845,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/aawaf-secvec.json",
+            "raw_sha256": "8522cbd469ccbaf301618cbe3e9ae317cbba59b4435da5142300b50b1b092043",
+            "reuse": {
+              "cache_key": "f1f7e91df35eb6419f01c6fbbdf7149a26411698f5b0c8d73f1102a61a5eceb4",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:47:02Z"
+            }
+          },
+          "modsecurity": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.8385020479812756,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.6140921409214092,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.6035453010692178,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 1355.180313888443,
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 8.645692449071468,
+                  "p50": 3.214846,
+                  "p95": 37.371406,
+                  "p99": 93.048529
+                },
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 324812.8
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 3554,
+              "selected": 3554,
+              "selected_black": 1709,
+              "selected_white": 1845,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/modsecurity-secvec.json",
+            "raw_sha256": "7f4f7cd595d6d1e7592df91593fd3e0d2a5b0a505502a270680f2b5a3061be3d"
+          },
+          "nginx": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.5191333708497468,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 24431.761834840985,
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 0.434459014068655,
+                  "p50": 0.382067,
+                  "p95": 0.804461,
+                  "p99": 1.041279
+                },
+                "scenario": "SecVec wild payload full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 80128.0
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 3554,
+              "selected": 3554,
+              "selected_black": 1709,
+              "selected_white": 1845,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/nginx-secvec.json",
+            "raw_sha256": "2b7a40c0bd22d434922d09f025848058d4113f9b074db3eb6b06259c2f7aa83c"
+          }
+        },
+        "revision": "12ace4f4ad8f9eb1ce510e5861146fae7bc967d5"
+      },
+      {
+        "id": "gotestwaf",
+        "name": "GoTestWAF default test cases",
+        "version": "v0.5.11",
+        "source": "https://github.com/wallarm/gotestwaf",
+        "samples": 820,
+        "black": 679,
+        "white": 141,
+        "sha256": "4d2f2e25751691d09ee3c5de810d28127065c5c999de76f0c888d55f0714b396",
+        "results": {
+          "0waf": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.9985272459499264,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.998780487804878,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 27481.800094101705,
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 0.3807023975609756,
+                  "p50": 0.325678,
+                  "p95": 0.816831,
+                  "p99": 1.760328
+                },
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 657510.4
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 820,
+              "selected": 820,
+              "selected_black": 679,
+              "selected_white": 141,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/0waf-gotestwaf.json",
+            "raw_sha256": "9261ee631a058f0f436a948561a60e9f629c4f139889d4b873c7fe2b4ae4e63d"
+          },
+          "secvec": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.9234167893961709,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.9365853658536586,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 18486.126883184,
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 0.5768694390243901,
+                  "p50": 0.483205,
+                  "p95": 1.063009,
+                  "p99": 2.550796
+                },
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 159728.0
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 820,
+              "selected": 820,
+              "selected_black": 679,
+              "selected_white": 141,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/secvec-gotestwaf.json",
+            "raw_sha256": "03b7b0cb7bb0de8e38cbfc353e08fa9de34215659cbfad31f0245769ddb279ff",
+            "reuse": {
+              "cache_key": "59037511be6ef434bb1df9f861660f794ea0f1b92b77a42eeef461586b3dbd10",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:26:02Z"
+            }
+          },
+          "safeline": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.5287187039764359,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.6097560975609756,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 3681.240160181394,
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 3.0129875432098765,
+                  "p50": 2.666042,
+                  "p95": 4.384862,
+                  "p99": 5.017746
+                },
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 1168076.8
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 820,
+              "selected": 820,
+              "selected_black": 679,
+              "selected_white": 141,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/safeline-gotestwaf.json",
+            "raw_sha256": "8d7dc2a05b8fe70bd745ef8f0b0aea1ecb7fed2e7194c442a36ece613296af97",
+            "reuse": {
+              "cache_key": "909cdbe832ebdac39e75778b3ffe2ac9a2748e4d09ea18c6f671e1df6cc4e2f3",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:38:34Z"
+            }
+          },
+          "aawaf": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.29455081001472755,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.02127659574468085,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.4121951219512195,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 6354.878256419804,
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 1.8222091524390243,
+                  "p50": 0.95113,
+                  "p95": 4.335173,
+                  "p99": 22.095834
+                },
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 1830813.696
+              }
+            },
+            "reused": true,
+            "corpus": {
+              "total": 820,
+              "selected": 820,
+              "selected_black": 679,
+              "selected_white": 141,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/aawaf-gotestwaf.json",
+            "raw_sha256": "b06896f33cb6e83868e96aede288029b40bf49120f33fcbda28bfdf5d3125b72",
+            "reuse": {
+              "cache_key": "f1f7e91df35eb6419f01c6fbbdf7149a26411698f5b0c8d73f1102a61a5eceb4",
+              "source_run_id": "2026-12-31-v0.1.11-six-target-12w",
+              "source_generated_at": "2026-12-31T05:47:02Z"
+            }
+          },
+          "modsecurity": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.48600883652430044,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.07092198581560284,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.5621951219512196,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 4206.149717119504,
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 2.7820967012195124,
+                  "p50": 1.525338,
+                  "p95": 4.66923,
+                  "p99": 44.49018
+                },
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 325222.4
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 820,
+              "selected": 820,
+              "selected_black": 679,
+              "selected_white": 141,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/modsecurity-gotestwaf.json",
+            "raw_sha256": "dd2b089fabfd9d8c1b2cc98d3d8ce461490bbfb8225131707333da09412b71f1"
+          },
+          "nginx": {
+            "metrics": {
+              "detection": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "false_positive_rate": {
+                "status": "measured",
+                "value": 0.0,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "accuracy": {
+                "status": "measured",
+                "value": 0.1719512195121951,
+                "scope": "full",
+                "basis": "conservative"
+              },
+              "rps": {
+                "status": "measured",
+                "value": 24219.065106281527,
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "latency_ms": {
+                "status": "measured",
+                "value": {
+                  "mean": 0.44281071219512197,
+                  "p50": 0.386315,
+                  "p95": 0.840176,
+                  "p99": 1.397483
+                },
+                "scenario": "GoTestWAF full-corpus keep-alive replay"
+              },
+              "rss_kib": {
+                "status": "measured",
+                "value": 80128.0
+              }
+            },
+            "reused": false,
+            "corpus": {
+              "total": 820,
+              "selected": 820,
+              "selected_black": 679,
+              "selected_white": 141,
+              "selection": "all",
+              "format": "waf-bench-corpus-v1"
+            },
+            "raw_result": "raw/nginx-gotestwaf.json",
+            "raw_sha256": "b83ee440e194060fa163d040153e99843e01b8926348d720725131d23be25415"
+          }
+        },
+        "revision": "5daeba073823a57e79ba922beef0c2d92a8dd776"
+      }
+    ],
+    "synthetic": {
+      "runId": "2027-01-01-six-target-matrix-synthetic",
+      "date": "2027-01-01",
+      "command": "waf-bench matrix runner synthetic GET/POST scenarios (concurrency 64, 12 Nginx-family workers, SecVec single Go process, 2s warmup, 10s per scenario)",
+      "concurrency": 64,
+      "warmup": "2s",
+      "duration": "10s",
+      "scenarios": {
+        "benign_get": {
+          "0waf": {
+            "requests_per_sec": 87425.43048815463,
+            "elapsed_seconds": 10.000545552,
+            "total_requests": 874302,
+            "completed_requests": 874302,
+            "error_count": 0,
+            "status_counts": {
+              "200": 874302
+            },
+            "latency_ms": {
+              "mean": 0.7219794272322378,
+              "p50": 0.594943,
+              "p95": 1.706572,
+              "p99": 2.605512
+            },
+            "attempts_per_sec": 87425.43048815463
+          },
+          "secvec": {
+            "requests_per_sec": 62786.74740902156,
+            "elapsed_seconds": 10.001362165,
+            "total_requests": 627953,
+            "completed_requests": 627953,
+            "error_count": 0,
+            "status_counts": {
+              "200": 627953
+            },
+            "latency_ms": {
+              "mean": 1.0072561655012398,
+              "p50": 0.868996,
+              "p95": 2.216431,
+              "p99": 3.230455
+            },
+            "attempts_per_sec": 62786.74740902156
+          },
+          "safeline": {
+            "requests_per_sec": 5507.574720641921,
+            "elapsed_seconds": 10.008579601,
+            "total_requests": 55123,
+            "completed_requests": 55123,
+            "error_count": 0,
+            "status_counts": {
+              "200": 55123
+            },
+            "latency_ms": {
+              "mean": 11.609276459390816,
+              "p50": 11.568476,
+              "p95": 13.03501,
+              "p99": 14.575525
+            },
+            "attempts_per_sec": 5507.574720641921
+          },
+          "aawaf": {
+            "requests_per_sec": 42376.68066243115,
+            "elapsed_seconds": 10.001278849,
+            "total_requests": 423821,
+            "completed_requests": 423821,
+            "error_count": 0,
+            "status_counts": {
+              "200": 423821
+            },
+            "latency_ms": {
+              "mean": 1.4975871005141321,
+              "p50": 1.070039,
+              "p95": 4.936827,
+              "p99": 6.354431
+            },
+            "attempts_per_sec": 42376.68066243115
+          },
+          "modsecurity": {
+            "requests_per_sec": 8651.682143281369,
+            "elapsed_seconds": 10.012966099,
+            "total_requests": 86629,
+            "completed_requests": 86629,
+            "error_count": 0,
+            "status_counts": {
+              "200": 86629
+            },
+            "latency_ms": {
+              "mean": 7.386461875399693,
+              "p50": 6.058385,
+              "p95": 16.918608,
+              "p99": 18.765028
+            },
+            "attempts_per_sec": 8651.682143281369
+          },
+          "nginx": {
+            "requests_per_sec": 89750.43855918133,
+            "elapsed_seconds": 10.000430242,
+            "total_requests": 897543,
+            "completed_requests": 897543,
+            "error_count": 0,
+            "status_counts": {
+              "200": 897543
+            },
+            "latency_ms": {
+              "mean": 0.7032050818155787,
+              "p50": 0.571644,
+              "p95": 1.690488,
+              "p99": 2.627671
+            },
+            "attempts_per_sec": 89750.43855918133
+          }
+        },
+        "attack_get": {
+          "0waf": {
+            "requests_per_sec": 104636.23653230682,
+            "elapsed_seconds": 10.000541253,
+            "total_requests": 1046419,
+            "completed_requests": 1046419,
+            "error_count": 0,
+            "status_counts": {
+              "403": 1046419
+            },
+            "latency_ms": {
+              "mean": 0.6021382315267594,
+              "p50": 0.437085,
+              "p95": 1.679087,
+              "p99": 2.71329
+            },
+            "attempts_per_sec": 104636.23653230682
+          },
+          "secvec": {
+            "requests_per_sec": 64250.866311241065,
+            "elapsed_seconds": 10.000658931,
+            "total_requests": 642551,
+            "completed_requests": 642551,
+            "error_count": 0,
+            "status_counts": {
+              "403": 642551
+            },
+            "latency_ms": {
+              "mean": 0.982046969498141,
+              "p50": 0.759742,
+              "p95": 2.516943,
+              "p99": 3.8722
+            },
+            "attempts_per_sec": 64250.866311241065
+          },
+          "safeline": {
+            "requests_per_sec": 7522.138870432238,
+            "elapsed_seconds": 10.00792478,
+            "total_requests": 75281,
+            "completed_requests": 75281,
+            "error_count": 0,
+            "status_counts": {
+              "403": 75281
+            },
+            "latency_ms": {
+              "mean": 8.494925852552436,
+              "p50": 8.396119,
+              "p95": 10.624067,
+              "p99": 13.750082
+            },
+            "attempts_per_sec": 7522.138870432238
+          },
+          "aawaf": {
+            "requests_per_sec": 17725.007209071275,
+            "elapsed_seconds": 10.007273786,
+            "total_requests": 177379,
+            "completed_requests": 177379,
+            "error_count": 0,
+            "status_counts": {
+              "403": 177379
+            },
+            "latency_ms": {
+              "mean": 3.602103876434076,
+              "p50": 2.490985,
+              "p95": 10.100582,
+              "p99": 15.173322
+            },
+            "attempts_per_sec": 17725.007209071275
+          },
+          "modsecurity": {
+            "requests_per_sec": 8637.824392408098,
+            "elapsed_seconds": 10.009580662,
+            "total_requests": 86461,
+            "completed_requests": 86461,
+            "error_count": 0,
+            "status_counts": {
+              "403": 86461
+            },
+            "latency_ms": {
+              "mean": 7.396412013000082,
+              "p50": 7.476899,
+              "p95": 11.312029,
+              "p99": 13.385676
+            },
+            "attempts_per_sec": 8637.824392408098
+          },
+          "nginx": {
+            "requests_per_sec": 88216.93797885986,
+            "elapsed_seconds": 10.0009819,
+            "total_requests": 882256,
+            "completed_requests": 882256,
+            "error_count": 0,
+            "status_counts": {
+              "200": 882256
+            },
+            "latency_ms": {
+              "mean": 0.7142599302152663,
+              "p50": 0.578624,
+              "p95": 1.725992,
+              "p99": 2.669751
+            },
+            "attempts_per_sec": 88216.93797885986
+          }
+        },
+        "body_4k_allow": {
+          "0waf": {
+            "requests_per_sec": 59078.52419697323,
+            "elapsed_seconds": 10.000774529,
+            "total_requests": 590831,
+            "completed_requests": 590831,
+            "error_count": 0,
+            "status_counts": {
+              "200": 590831
+            },
+            "latency_ms": {
+              "mean": 1.0694372903808365,
+              "p50": 0.92061,
+              "p95": 2.291204,
+              "p99": 3.259265
+            },
+            "attempts_per_sec": 59078.52419697323
+          },
+          "secvec": {
+            "requests_per_sec": 37457.580284489704,
+            "elapsed_seconds": 10.00088626,
+            "total_requests": 374609,
+            "completed_requests": 374609,
+            "error_count": 0,
+            "status_counts": {
+              "200": 374609
+            },
+            "latency_ms": {
+              "mean": 1.6913110455061144,
+              "p50": 1.460438,
+              "p95": 3.549001,
+              "p99": 5.1536
+            },
+            "attempts_per_sec": 37457.580284489704
+          },
+          "safeline": {
+            "requests_per_sec": 3262.397053496147,
+            "elapsed_seconds": 10.012269955,
+            "total_requests": 32664,
+            "completed_requests": 32664,
+            "error_count": 0,
+            "status_counts": {
+              "200": 32664
+            },
+            "latency_ms": {
+              "mean": 19.595355381337253,
+              "p50": 19.49468,
+              "p95": 22.638686,
+              "p99": 25.6013
+            },
+            "attempts_per_sec": 3262.397053496147
+          },
+          "aawaf": {
+            "requests_per_sec": 19061.219338415987,
+            "elapsed_seconds": 10.002455594,
+            "total_requests": 190659,
+            "completed_requests": 190659,
+            "error_count": 0,
+            "status_counts": {
+              "200": 190659
+            },
+            "latency_ms": {
+              "mean": 3.3462014765261543,
+              "p50": 2.949168,
+              "p95": 6.754098,
+              "p99": 8.543303
+            },
+            "attempts_per_sec": 19061.219338415987
+          },
+          "modsecurity": {
+            "requests_per_sec": 3525.3095201844258,
+            "elapsed_seconds": 10.017843766,
+            "total_requests": 35316,
+            "completed_requests": 35316,
+            "error_count": 0,
+            "status_counts": {
+              "200": 35316
+            },
+            "latency_ms": {
+              "mean": 18.12716560992185,
+              "p50": 17.667682,
+              "p95": 29.530315,
+              "p99": 33.87401
+            },
+            "attempts_per_sec": 3525.3095201844258
+          },
+          "nginx": {
+            "requests_per_sec": 79476.48317344826,
+            "elapsed_seconds": 10.000404752,
+            "total_requests": 794797,
+            "completed_requests": 794797,
+            "error_count": 0,
+            "status_counts": {
+              "200": 794797
+            },
+            "latency_ms": {
+              "mean": 0.7932699556729581,
+              "p50": 0.647492,
+              "p95": 1.933439,
+              "p99": 2.915243
+            },
+            "attempts_per_sec": 79476.48317344826
+          }
+        },
+        "body_64k_allow": {
+          "0waf": {
+            "requests_per_sec": 14418.83016045278,
+            "elapsed_seconds": 10.002683879,
+            "total_requests": 144227,
+            "completed_requests": 144227,
+            "error_count": 0,
+            "status_counts": {
+              "200": 144227
+            },
+            "latency_ms": {
+              "mean": 4.413644603042426,
+              "p50": 4.320392,
+              "p95": 7.493543,
+              "p99": 9.390035
+            },
+            "attempts_per_sec": 14418.83016045278
+          },
+          "secvec": {
+            "requests_per_sec": 6255.977720084316,
+            "elapsed_seconds": 10.00579011,
+            "total_requests": 62596,
+            "completed_requests": 62596,
+            "error_count": 0,
+            "status_counts": {
+              "200": 62596
+            },
+            "latency_ms": {
+              "mean": 10.212433208975016,
+              "p50": 8.911084,
+              "p95": 22.412759,
+              "p99": 30.234384
+            },
+            "attempts_per_sec": 6255.977720084316
+          },
+          "safeline": {
+            "requests_per_sec": 627.6639989522812,
+            "elapsed_seconds": 10.045183427,
+            "total_requests": 6305,
+            "completed_requests": 6305,
+            "error_count": 0,
+            "status_counts": {
+              "200": 6305
+            },
+            "latency_ms": {
+              "mean": 101.77990527137193,
+              "p50": 102.623204,
+              "p95": 110.420372,
+              "p99": 119.942218
+            },
+            "attempts_per_sec": 627.6639989522812
+          },
+          "aawaf": {
+            "requests_per_sec": 2602.7051795299794,
+            "elapsed_seconds": 10.023033037,
+            "total_requests": 26087,
+            "completed_requests": 26087,
+            "error_count": 0,
+            "status_counts": {
+              "200": 26087
+            },
+            "latency_ms": {
+              "mean": 24.54474307202821,
+              "p50": 17.750438,
+              "p95": 62.576928,
+              "p99": 73.963074
+            },
+            "attempts_per_sec": 2602.7051795299794
+          },
+          "modsecurity": {
+            "requests_per_sec": 426.1824587419613,
+            "elapsed_seconds": 10.070803976,
+            "total_requests": 4292,
+            "completed_requests": 4292,
+            "error_count": 0,
+            "status_counts": {
+              "200": 4292
+            },
+            "latency_ms": {
+              "mean": 149.65265488513515,
+              "p50": 137.804685,
+              "p95": 248.609531,
+              "p99": 267.040354
+            },
+            "attempts_per_sec": 426.1824587419613
+          },
+          "nginx": {
+            "requests_per_sec": 32131.66530187214,
+            "elapsed_seconds": 10.001037823,
+            "total_requests": 321350,
+            "completed_requests": 321350,
+            "error_count": 0,
+            "status_counts": {
+              "200": 321350
+            },
+            "latency_ms": {
+              "mean": 1.915184420874436,
+              "p50": 1.575484,
+              "p95": 4.501882,
+              "p99": 6.261222
+            },
+            "attempts_per_sec": 32131.66530187214
+          }
+        },
+        "body_1m_allow": {
+          "0waf": {
+            "requests_per_sec": 1173.4609585808555,
+            "elapsed_seconds": 10.045498245,
+            "total_requests": 11788,
+            "completed_requests": 11788,
+            "error_count": 0,
+            "status_counts": {
+              "200": 11788
+            },
+            "latency_ms": {
+              "mean": 54.37748388318629,
+              "p50": 55.04001,
+              "p95": 89.086388,
+              "p99": 105.74614
+            },
+            "attempts_per_sec": 1173.4609585808555
+          },
+          "secvec": {
+            "requests_per_sec": 1965.2591206167658,
+            "elapsed_seconds": 10.019035044,
+            "total_requests": 19690,
+            "completed_requests": 19690,
+            "error_count": 0,
+            "status_counts": {
+              "200": 19690
+            },
+            "latency_ms": {
+              "mean": 32.50092614520061,
+              "p50": 20.367327,
+              "p95": 107.252225,
+              "p99": 149.731842
+            },
+            "attempts_per_sec": 1965.2591206167658
+          },
+          "safeline": {
+            "requests_per_sec": 44.3136551292791,
+            "elapsed_seconds": 11.147805311,
+            "total_requests": 494,
+            "completed_requests": 494,
+            "error_count": 0,
+            "status_counts": {
+              "200": 494
+            },
+            "latency_ms": {
+              "mean": 1379.2456635566803,
+              "p50": 1460.494823,
+              "p95": 1601.722352,
+              "p99": 1644.696337
+            },
+            "attempts_per_sec": 44.3136551292791
+          },
+          "aawaf": {
+            "requests_per_sec": 171.0778921185202,
+            "elapsed_seconds": 10.427998486,
+            "total_requests": 1784,
+            "completed_requests": 1784,
+            "error_count": 0,
+            "status_counts": {
+              "200": 1784
+            },
+            "latency_ms": {
+              "mean": 364.9182304058296,
+              "p50": 344.417326,
+              "p95": 801.435665,
+              "p99": 843.265404
+            },
+            "attempts_per_sec": 171.0778921185202
+          },
+          "modsecurity": {
+            "requests_per_sec": 24.887092716689793,
+            "elapsed_seconds": 11.692808128,
+            "total_requests": 291,
+            "completed_requests": 291,
+            "error_count": 0,
+            "status_counts": {
+              "200": 291
+            },
+            "latency_ms": {
+              "mean": 2394.060992072165,
+              "p50": 2136.491051,
+              "p95": 5481.577006,
+              "p99": 10681.436943
+            },
+            "attempts_per_sec": 24.887092716689793
+          },
+          "nginx": {
+            "requests_per_sec": 3492.4333488911598,
+            "elapsed_seconds": 10.008208177,
+            "total_requests": 34953,
+            "completed_requests": 34953,
+            "error_count": 0,
+            "status_counts": {
+              "200": 34953
+            },
+            "latency_ms": {
+              "mean": 18.261066495808656,
+              "p50": 14.282801,
+              "p95": 45.371281,
+              "p99": 56.966114
+            },
+            "attempts_per_sec": 3492.4333488911598
+          }
+        }
+      },
+      "peak_rss_kib": {
+        "0waf": 700825.6,
+        "secvec": 269924.0,
+        "safeline": 1616048.128,
+        "aawaf": 2923429.888,
+        "modsecurity": 659046.4,
+        "nginx": 139161.6
+      },
+      "rawResults": {
+        "0waf": "31aca251074ae0a7e4238f7cccce130e3887dd45e25dc227604b7ec83e5d09d3",
+        "secvec": "423a43fb4f9e5dd87b8735cb65d063bea49860f8a35d63c16c7e75555ca52fde",
+        "safeline": "9094dd42428ab794540fad86382304af7eb8a71df9250d3eea9f7eee3d02cdfe",
+        "aawaf": "741d3caf5648f0f7e5d40a92db1a6f62a2f6ba504f81db5ed9d72972ceb8fd76",
+        "modsecurity": "f6bc1d23c06280995a524f117f39a9e2ddaf5227b8adbc475790d5c9e85258de",
+        "nginx": "3023395910faac3f9bbb9881fad8ce9472fbcc45f0bf2e32a8e94b49dcc8d9e2"
+      },
+      "reused": {
+        "0waf": false,
+        "secvec": true,
+        "safeline": true,
+        "aawaf": true,
+        "modsecurity": false,
+        "nginx": false
+      },
+      "worker_processes": {
+        "0waf": 12,
+        "safeline": 12,
+        "aawaf": 12,
+        "modsecurity": 12,
+        "nginx": 12
+      },
+      "limitations": {
+        "secvec": {
+          "detection_limits": {
+            "max_regions": 8192,
+            "max_payload_bytes": 131072,
+            "max_decode_bytes": 131072,
+            "min_k": 2,
+            "max_k": 32
+          },
+          "oversized_field_behavior": "fields beyond the admitted byte budget are omitted; HTTPPayloadLimit marks the scan Review/Incomplete and native Alert is not set in alert mode",
+          "scenarios": {
+            "body_4k_allow": {
+              "inspection": "complete"
+            },
+            "body_64k_allow": {
+              "inspection": "complete"
+            },
+            "body_1m_allow": {
+              "inspection": "incomplete",
+              "reason": "payload_limit",
+              "admitted_bytes": 131072,
+              "note": "SecVec v0.4.2 admits at most 128 KiB of field payload per request by default. The 1 MiB single form field is omitted and marked Review/Incomplete (HTTPPayloadLimit) without setting DetectionResult.Alert in alert mode, so throughput measures forwarding an uninspected body."
+            }
+          },
+          "notes": [
+            "SecVec v0.4.2 admits at most 128 KiB of field payload (sum of admitted fields) and 128 KiB of decoded data per request by default.",
+            "A 1 MiB single form field is omitted rather than fully scanned; 1 MiB POST throughput is not full-body inspection."
+          ]
+        }
+      },
+      "inspection": {
+        "0waf": {
+          "body_1m_allow": {
+            "status": "complete",
+            "mode": "stream",
+            "window_bytes": 65536,
+            "overlap_bytes": 4096,
+            "stream_limit_bytes": 16777216,
+            "body_bytes": 1048576,
+            "windows": 17,
+            "scanned_bytes": 1114112
+          }
+        }
+      },
+      "timeout": "60s",
+      "notes": [
+        "Synthetic keep-alive GET and POST scenarios ran on the same pinned target and client CPUs as the replay datasets.",
+        "benign_get and POST bodies expect HTTP 200; attack_get expects HTTP 403 for WAF targets and HTTP 200 for native Nginx.",
+        "Nginx-family targets use 12 worker_processes; SecVec is a single Go process and has no worker_processes or worker-count setting.",
+        "Peak RSS is sampled during the synthetic scenarios using Docker MemUsage for containers or /proc/<pid>/status VmRSS for SecVec.",
+        "SecVec v0.4.2 admits at most 128 KiB of field payload per request by default; its 1 MiB POST result is incomplete and does not represent full-body inspection (see limitations.secvec).",
+        "0waf uses the benchmark stream body policy (64 KiB window, 4 KiB overlap, 16 MiB stream limit); the 1 MiB POST is fully covered by 17 sliding windows over all 1,048,576 bytes."
+      ],
+      "sha256": "f2e54292a73203938917820a13b4f9e2fb2ed007c913c8585dcb6fb6c5cfce10"
+    },
+    "provenance": {
+      "command": [
+        "python3",
+        "scripts/bench-matrix.py",
+        "--targets",
+        "0waf,secvec,safeline,baota-aawaf,nginx-modsecurity,nginx",
+        "--datasets",
+        "blazehttp,wcp,secvec,gotestwaf,synthetic",
+        "--concurrency",
+        "64",
+        "--runs",
+        "1",
+        "--warmup",
+        "0",
+        "--timeout",
+        "30s",
+        "--external-concurrency",
+        "12",
+        "--external-runs",
+        "1",
+        "--external-warmup",
+        "0",
+        "--external-timeout",
+        "30s",
+        "--nginx-workers",
+        "12",
+        "--synthetic-concurrency",
+        "64",
+        "--synthetic-warmup",
+        "2s",
+        "--synthetic-duration",
+        "10s",
+        "--synthetic-timeout",
+        "60s",
+        "--pin-cores",
+        "12",
+        "--resume-run",
+        "--check-upstreams",
+        "--secvec-block-mode",
+        "alert",
+        "--secvec-max-request-bytes",
+        "16777216"
+      ],
+      "blazehttp_concurrency": 64,
+      "external_concurrency": 12,
+      "synthetic_concurrency": 64,
+      "nginx_workers": 12,
+      "target_process_models": {
+        "0waf": "nginx-workers",
+        "secvec": "single-go-process",
+        "safeline": "nginx-workers",
+        "aawaf": "nginx-workers",
+        "modsecurity": "nginx-workers",
+        "nginx": "nginx-workers"
+      },
+      "cpu_pinning": {
+        "enabled": true,
+        "target_physical_cores": 12,
+        "target_cpus": [
+          0,
+          2,
+          4,
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20,
+          22
+        ],
+        "client_cpus": [
+          1,
+          3,
+          5,
+          7,
+          9,
+          11,
+          13,
+          15,
+          17,
+          19,
+          21,
+          23
+        ]
+      },
+      "cache": {
+        "reuse_enabled": true,
+        "always_run_targets": [
+          "0waf"
+        ],
+        "reused_targets": [
+          "secvec",
+          "safeline",
+          "aawaf"
+        ],
+        "computed_targets": [
+          "0waf",
+          "modsecurity",
+          "nginx"
+        ]
+      }
+    }
+  }
+]
