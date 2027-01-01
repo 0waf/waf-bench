@@ -99,7 +99,7 @@ The repository is a single Go module:
 ```text
 module github.com/0waf/waf-bench
 go 1.26.0
-require github.com/0waf/0waf v0.1.13
+require github.com/0waf/0waf v0.2.0
 ```
 
 `banstate` imports `github.com/0waf/0waf/pkg/ban` and
